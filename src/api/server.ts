@@ -14,6 +14,7 @@ import { PumpPortalFeed } from "../data/pumpfeed.js";
 import { TokenLookup } from "../data/lookup.js";
 import { turnkeyFromEnv } from "../wallet/turnkey.js";
 import { onrampFromEnv } from "../live/onramp.js";
+import { PrivateMarkets, type JupToken } from "../live/private.js";
 import { LivePilot, pilotConfigFromEnv, type TokenInfo } from "../live/pilot.js";
 import { JupiterSwap, SolanaRpc } from "../live/chain.js";
 import { SpreadScanner, type StockPair } from "../live/spreads.js";
@@ -137,6 +138,17 @@ export async function buildServer(opts: ServerOptions = {}) {
     });
   }
   let spreadAlerts: SpreadAlerts | undefined;
+  // Private markets: pre-IPO (PreStocks) and freshly listed tokenized shares, verified on Jupiter.
+  const privateMarkets = new PrivateMarkets(async (query) => {
+    const r = await fetch(`https://api.jup.ag/tokens/v2/search?query=${encodeURIComponent(query)}`, { headers: process.env.JUPITER_API_KEY ? { "x-api-key": process.env.JUPITER_API_KEY } : {}, signal: AbortSignal.timeout(10_000) });
+    if (!r.ok) throw new Error(`Jupiter token search ${r.status}`);
+    return (await r.json()) as JupToken[];
+  });
+  if (process.env.JUPITER_API_KEY) {
+    void privateMarkets.refresh().catch(() => undefined);
+    setInterval(() => void privateMarkets.refresh().catch(() => undefined), 30 * 60_000).unref();
+  }
+
   // Real-money pilot: Turnkey wallets + Jupiter swaps (only when the keys are set).
   const turnkey = turnkeyFromEnv(process.env);
   const pilotCfg = pilotConfigFromEnv(process.env);
@@ -151,9 +163,13 @@ export async function buildServer(opts: ServerOptions = {}) {
           referralFeeBps: Math.min(255, Math.max(50, Number(process.env.JUPITER_REFERRAL_FEE_BPS ?? 50))),
         }),
         resolveMint: (sym) => {
+          const pm = privateMarkets.mintFor(sym);
+          if (pm) return pm;
           const a = app.market.asset(sym);
           return a?.chain === "solana" ? a.address : undefined;
         },
+        assetNote: (mint) => privateMarkets.noteFor(mint),
+        buyBlock: (uid, mint) => (privateMarkets.byMint(mint) && !app.users.get(uid).privateMarketsAck ? "Before your first pre-IPO trade, open Pre-IPO in the sidebar and confirm you understand the risks." : undefined),
         rpc: new SolanaRpc(rpcUrl ?? "https://api.mainnet-beta.solana.com"),
         audit: app.audit,
         solUsd: () => { try { return app.market.priceUsd("SOL"); } catch { return 0; } },
@@ -222,6 +238,7 @@ export async function buildServer(opts: ServerOptions = {}) {
   const auth = new AuthService();
   if (livePilot) {
     orch.tools.live = { pilot: livePilot, secured: (uid) => auth.hasPasskey(uid) };
+    orch.tools.privateMarkets = privateMarkets;
     // Real-money agents trade from their own on-chain account through the same Jupiter path.
     app.agents.realExec = {
       swap: (a, side, mint, size) => livePilot.agentSwap(a.userId, a.real!.address, side, mint, size),
@@ -252,6 +269,7 @@ export async function buildServer(opts: ServerOptions = {}) {
   const api = createHandlers(app, orch, router, () => randomBytes(24).toString("base64url"), {
     auth,
     live: livePilot,
+    privateMarkets,
     onramp: onrampFromEnv(process.env),
     launcher,
     telegram,
@@ -261,6 +279,7 @@ export async function buildServer(opts: ServerOptions = {}) {
       persistence: persistence?.status() ?? { store: "memory (data is lost on restart)" },
       marketData: { prices: live ? live.status() : "simulated", pumpfun: pump ? pump.status() : "simulated launches", holders: holderPoll ? holderPoll.status() : null, stocks: stocks ? stocks.status() : null, solanaRpc: rpcStatus },
       liveTrading: liveStatus,
+      privateMarkets: privateMarkets.status(),
       cardDeposits: onrampFromEnv(process.env)?.status() ?? "off (set MOONPAY_API_KEY and MOONPAY_SECRET_KEY)",
       realLaunches: { configured: !!launcher, pinata: pinataStatus, jito: process.env.JITO_BUNDLE_URL ? "custom" : "default block engine" },
       telegram: telegram ? telegram.status() : "off (set TELEGRAM_BOT_TOKEN and TELEGRAM_BOT_USERNAME)",

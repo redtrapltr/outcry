@@ -62,6 +62,10 @@ export interface TokenInfo {
 }
 
 export interface PilotDeps {
+  /** Risk note for a mint (pre-IPO / tokenized shares), shown on its ticket. */
+  assetNote?: (mint: string) => string | undefined;
+  /** A reason this user may not buy this mint yet (e.g. pre-IPO risks not accepted). */
+  buyBlock?: (userId: string, mint: string) => string | undefined;
   users: UserStore;
   wallets: TurnkeyWallets;
   jupiter: JupiterSwap;
@@ -101,6 +105,8 @@ export interface LiveQuote {
   outcryFeeBps: number;
   /** What the trade settles against. */
   base: "SOL" | "USDC";
+  /** Plain-language risk note for special assets (pre-IPO and tokenized shares). */
+  note?: string;
   router?: string;
   requestId: string;
   transaction: string;
@@ -261,6 +267,10 @@ export class LivePilot {
       }
     }
     if (!isMint(mint)) throw new Error(`I don't know a real Solana token for "${raw}". Paste its mint address, or use USDC or a stock ticker like MSFT`);
+    if (req.side === "buy") {
+      const why = this.d.buyBlock?.(userId, mint);
+      if (why) throw new Error(why);
+    }
     if (mint === SOL_MINT) {
       // Buying SOL itself means paying in USDC (trades are otherwise priced against SOL).
       if (req.side === "sell") throw new Error('To turn SOL into dollars, buy USDC instead, e.g. "buy $10 of USDC"');
@@ -310,6 +320,7 @@ export class LivePilot {
       requestId: order.requestId,
       transaction: order.transaction!,
       expiresAt: Date.now() + QUOTE_TTL_MS,
+      ...(this.d.assetNote?.(mint) ? { note: this.d.assetNote(mint) } : {}),
     };
     this.quotes.set(q.id, q);
     for (const [k, v] of this.quotes) if (v.expiresAt < Date.now() - 60_000) this.quotes.delete(k);

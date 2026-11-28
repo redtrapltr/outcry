@@ -328,6 +328,8 @@ export interface UserProfile {
   onboardingDismissed?: boolean;
   /** AI fuel given for finishing the floor pass (set once). */
   onboardingRewardUsd?: number;
+  /** When the user accepted the pre-IPO / private markets risks. */
+  privateMarketsAck?: string;
   mainWallet: { solana: string; evm: string };
   balances: WalletBalance;
   /** Median order size in USD, used by the amount-sanity check. */

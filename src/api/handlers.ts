@@ -51,6 +51,8 @@ export interface HandlerOptions {
   marketMode?: () => "real" | "simulated";
   /** Real-money pilot (Turnkey wallets + Jupiter), when configured. */
   live?: LivePilot;
+  /** Pre-IPO and freshly listed tokenized shares. */
+  privateMarkets?: import("../live/private.js").PrivateMarkets;
   /** Card on-ramp (MoonPay) into the user's real wallet. */
   onramp?: import("../live/onramp.js").MoonPayOnramp;
   /** Real pump.fun launches (PumpPortal + Jito), when live trading is configured. */
@@ -557,6 +559,20 @@ export function createHandlers(app: Outcry, orch: Orchestrator, router: ModelRou
     app.bus.publish({ type: "agent.activity", userId: params.userId!, agentId: "", message: b.approve ? "You're approved for real-money trading. Open Real wallet to start." : "Your real-money access request wasn't approved yet." });
     return r;
   });
+  // --- private markets: pre-IPO tokens and freshly listed tokenized shares ------------
+  route("GET", "/api/private", async ({ uid }) => {
+    const list = opts.privateMarkets ? await opts.privateMarkets.list() : [];
+    return {
+      acknowledged: !!app.users.get(uid).privateMarketsAck,
+      markets: list.map((m) => ({ id: m.company.id, name: m.company.name, kind: m.company.kind, blurb: m.company.blurb, listed: m.company.listed ?? null, mint: m.mint, symbol: m.symbol, icon: m.icon, priceUsd: m.priceUsd, change24hPct: m.change24hPct, liquidityUsd: m.liquidityUsd, holders: m.holders, note: opts.privateMarkets!.noteFor(m.mint) })),
+    };
+  });
+  route("POST", "/api/private/ack", ({ uid }) => {
+    app.users.get(uid).privateMarketsAck = new Date().toISOString();
+    app.audit.append(`user:${uid}`, "private_markets.acknowledged", {});
+    return { ok: true };
+  });
+
   // --- rewards: referrals + fee rebates, cashed out to the user's own wallet --------------
   route("GET", "/api/rewards", ({ uid }) => {
     const u = app.users.get(uid);

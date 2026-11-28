@@ -185,6 +185,19 @@ describe("pay with USDC and stock spreads", () => {
     expect(s.calls.orders.at(-1)!.get("amount")).toBe("4000000");
   });
 
+  it("refuses a pre-IPO buy until the user accepted the risks, and puts the risk note on the ticket", async () => {
+    const s = setup();
+    await s.pilot.createWallet(s.u.id, true);
+    const d = (s.pilot as unknown as { d: { buyBlock?: (u: string, m: string) => string | undefined; assetNote?: (m: string) => string | undefined } }).d;
+    let accepted = false;
+    d.buyBlock = () => (accepted ? undefined : "Before your first pre-IPO trade, accept the risks");
+    d.assetNote = () => "Pre-IPO token: you don't own the shares";
+    await expect(s.pilot.quote(s.u.id, true, { side: "buy", token: MINT, usd: 5 })).rejects.toThrow(/accept the risks/);
+    accepted = true;
+    const q = await s.pilot.quote(s.u.id, true, { side: "buy", token: MINT, usd: 5 });
+    expect(q.note).toMatch(/don't own/);
+  });
+
   it("buys SOL itself by paying USDC (the real-money screen's 'buy $4 of SOL')", async () => {
     const s = setup({ tokenRaw: "0" });
     await s.pilot.createWallet(s.u.id, true);

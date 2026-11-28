@@ -187,13 +187,17 @@ export function parseWithdrawal(text: string) {
 /** "with real money", "for real", "live buy", "real trade". */
 /** "add money", "fund my wallet", "buy SOL with my card", "top up", "apple pay". */
 export const ADD_FUNDS = /\b(add|deposit|put in|load)\s+(some\s+)?(money|funds|cash|euros?|dollars?|francs?)\b(?!.*\b(agent|bot|sniper)\b)|\b(fund|top up|top-up|topup|load)\s+(up\s+)?(my\s+)?(real\s+)?(wallet|account)\b|\b(with|by|using)\s+(my\s+|a\s+)?(credit\s+|debit\s+)?(card|apple pay|google pay)\b|\bon-?ramp\b|\bbuy crypto\b/i;
+/** "pre-IPO", "private companies", "before the IPO", "OpenAI shares". */
+export const PRE_IPO = /\bpre-?ipo\b|\bprivate (compan|market|stock)|\bbefore (the |its |their )?ipo\b|\bprestocks?\b|\b(openai|anduril|xai|kalshi|polymarket)\b/i;
 export const REAL_MONEY = /\b(real|live)\s+(money|sol|wallet|trade|order|buy|sell|swap)\b|\bfor real\b|\bwith real\b/i;
 
 export function parseRealOrder(text: string) {
   const side = /\b(sell|dump)\b/i.test(text) ? "sell" : "buy";
   const mint = text.match(/\b[1-9A-HJ-NP-Za-km-z]{32,44}\b/)?.[0];
   // Never guess the token for real money: mint, USDC, $TICKER or an all-caps ticker (MSFT), else ask.
-  const names: Record<string, string> = { microsoft: "MSFT", apple: "AAPL", tesla: "TSLA", nvidia: "NVDA", amazon: "AMZN", google: "GOOGL", alphabet: "GOOGL", meta: "META", coinbase: "COIN" };
+  const names: Record<string, string> = { microsoft: "MSFT", apple: "AAPL", tesla: "TSLA", nvidia: "NVDA", amazon: "AMZN", google: "GOOGL", alphabet: "GOOGL", meta: "META", coinbase: "COIN",
+    // Private markets (resolved to verified tokens on the server).
+    openai: "OpenAI", "open ai": "OpenAI", anduril: "Anduril", xai: "xAI", kalshi: "Kalshi", polymarket: "Polymarket", stripe: "Stripe", anthropic: "Anthropic", spacex: "SpaceX" };
   const named = Object.entries(names).find(([k]) => new RegExp(`\\b${k}\\b`, "i").test(text))?.[1];
   const caps = text.match(/\b([A-Z]{2,5}(?:x|on)?)\b/g)?.find((w) => !["USD", "SOL", "I"].includes(w));
   const token = mint ?? (/\busdc\b/i.test(text) ? "USDC" : text.match(/\$([A-Za-z][A-Za-z0-9]{1,9})\b/)?.[1] ?? named ?? caps ?? (side === "buy" && /\bsol(ana)?\b/i.test(text) && !/\b(with|using|for)\s+sol\b/i.test(text) ? "SOL" : ""));
@@ -225,6 +229,8 @@ export class OfflineProvider implements ModelProvider {
     const intent = classify(text);
     const call = (name: string, input: unknown): ChatResponse => ({ content: [{ type: "tool_use", id: id(), name, input }], stopReason: "tool_use", usage, model: "offline" });
     if (ADD_FUNDS.test(text)) return call("open_add_funds", {});
+    if (PRE_IPO.test(text) && !/\b(buy|sell)\b/i.test(text)) return call("list_private_markets", {});
+    if (PRE_IPO.test(text) && /\b(buy|sell)\b/i.test(text)) return call("propose_real_order", parseRealOrder(text));
     const fa = parseAgentFunding(text);
     if (fa) return call("fund_agent", fa);
     const wd = parseWithdrawal(text);

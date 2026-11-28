@@ -24,7 +24,8 @@ export type Card =
   | { type: "agent_control"; agent: Agent }
   | { type: "live_order"; quote: Record<string, unknown> }
   | { type: "live_withdraw"; withdrawal: Record<string, unknown> }
-  | { type: "fund_wallet"; amountUsd?: number };
+  | { type: "fund_wallet"; amountUsd?: number }
+  | { type: "private_markets" };
 
 export interface BlueprintNode {
   key: "goal" | "markets" | "signals" | "risk" | "execution";
@@ -124,6 +125,7 @@ export class ToolExecutor {
   telegramLinked?: (userId: string) => boolean;
   /** Real-money pilot, when configured on the server. */
   live?: { pilot: import("../live/pilot.js").LivePilot; secured: (userId: string) => boolean };
+  privateMarkets?: import("../live/private.js").PrivateMarkets;
   constructor(private app: Outcry) {}
 
   wrapForModel(name: string, outcome: ToolOutcome): string {
@@ -283,6 +285,13 @@ export class ToolExecutor {
           const amt = Number(i.amount_usd);
           const has = !!this.live.pilot.status(userId, this.live.secured(userId)).wallet;
           return { ok: true, card: { type: "fund_wallet", ...(amt > 0 ? { amountUsd: Math.round(amt) } : {}) }, result: { summary: has ? "Here's how to add money to your real wallet: pay by card, Apple Pay or Google Pay, or send SOL from an exchange. The coins go straight to your own wallet." : "First you'll create your real wallet (one tap), then you can add money by card, Apple Pay or Google Pay, or send SOL from an exchange." } };
+        }
+        case "list_private_markets": {
+          if (!this.privateMarkets) return { ok: false, result: { error: "Pre-IPO markets aren't switched on on this server." } };
+          const list = await this.privateMarkets.list();
+          if (!list.length) return { ok: true, result: { summary: "No verified pre-IPO tokens are available right now." } };
+          const line = (m: (typeof list)[number]) => `${m.company.name}${m.company.kind === "listed" ? ` (listed ${m.company.listed?.date} on ${m.company.listed?.venue} as ${m.company.listed?.ticker}; tokenized public share)` : " (pre-IPO token)"}: ${m.priceUsd !== null ? `$${m.priceUsd.toFixed(2)}` : "price n/a"}${m.change24hPct !== null ? `, ${m.change24hPct >= 0 ? "+" : ""}${m.change24hPct.toFixed(1)}% 24h` : ""}${m.liquidityUsd !== null ? `, liquidity $${Math.round(m.liquidityUsd).toLocaleString("en-US")}` : ""} [token ${m.symbol}, mint ${m.mint}]`;
+          return { ok: true, card: { type: "private_markets" }, result: { summary: list.map(line).join("\n"), how_to_buy: "propose_real_order with the company name as token, e.g. token \"OpenAI\". The first buy needs the user to accept the risks in the Pre-IPO screen.", risks: "These are tracking tokens, not company shares; the companies don't endorse them; liquidity is thin; not for US persons." } };
         }
         case "get_real_wallet": {
           if (!this.live) return { ok: false, result: { error: "Real-money wallets aren't set up on this server." } };

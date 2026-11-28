@@ -31,8 +31,19 @@ button,input{font:inherit;color:inherit}
 .brand{display:flex;align-items:center;gap:10px}
 .mark{width:34px;height:34px;border-radius:9px;background:var(--voice);color:#F3EFE4;display:flex;align-items:center;justify-content:center;flex-shrink:0}
 .word{font:900 28px/1 var(--display)}
-.member{display:flex;gap:10px;align-items:center;border:1px solid var(--line);border-radius:12px;padding:9px}
-.mbadge{min-width:42px;height:52px;padding:0 6px;border-radius:8px;background:var(--memes);color:var(--ink);border:1.5px solid var(--paper);display:flex;align-items:center;justify-content:center;font:900 19px var(--display)}
+.me-row{position:relative;display:flex;gap:10px;align-items:center;padding:4px 2px}
+.mbadge{width:40px;height:40px;flex:none;border-radius:50%;background:var(--memes);color:var(--ink);border:1.5px solid var(--paper);display:flex;align-items:center;justify-content:center;font:900 12px var(--display);letter-spacing:0;overflow:hidden}
+.me-t{flex:1;min-width:0;display:flex;flex-direction:column;line-height:1.25}
+.me-t b{font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.me-t small{font-size:12px;color:var(--muted)}.me-t small.ok{color:var(--up)}
+.me-more{width:34px;height:34px;flex:none;border-radius:10px;border:1px solid transparent;background:transparent;color:var(--soft);font-size:18px;line-height:1;cursor:pointer}
+.me-more:hover,.me-more[aria-expanded="true"]{border-color:var(--line2);color:var(--text);background:var(--card)}
+.me-more:focus-visible,.me-menu button:focus-visible,.me-secure:focus-visible{outline:2px solid var(--voice-text);outline-offset:2px}
+.me-menu{position:absolute;top:46px;right:0;z-index:30;min-width:210px;display:flex;flex-direction:column;padding:6px;border-radius:12px;background:var(--card2);border:1px solid var(--line2);box-shadow:0 14px 34px rgba(0,0,0,.45)}
+.me-menu button{text-align:left;background:transparent;border:0;color:var(--text);font:500 14px var(--sans);padding:9px 10px;border-radius:8px;cursor:pointer}
+.me-menu button:hover{background:rgba(142,149,255,.14)}
+.me-secure{display:flex;align-items:center;gap:8px;width:100%;text-align:left;background:rgba(255,176,32,.10);border:1px solid rgba(255,176,32,.35);border-radius:10px;padding:9px 11px;color:var(--text);font:500 13px var(--sans);cursor:pointer}
+.me-secure:hover{border-color:#FFB020}
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:40px;padding:0 16px;border-radius:999px;border:1px solid var(--line2);background:transparent;cursor:pointer;font-weight:500;font-size:14px}
 .btn:hover{background:var(--card2)}
 .btn-primary{background:var(--voice);border-color:var(--voice);color:#F3EFE4;font-weight:600}
@@ -237,8 +248,6 @@ button,input{font:inherit;color:inherit}
 #chats{max-height:32vh;overflow-y:auto;display:flex;flex-direction:column;gap:2px}
 .menu-btn{display:none;border:1px solid var(--line2);background:transparent;color:inherit;border-radius:8px;padding:6px 10px;font-size:13px;cursor:pointer}
 @media (max-width:820px){.menu-btn{display:inline-block}.side.open{display:flex;position:fixed;top:0;bottom:0;left:0;width:min(86vw,320px);z-index:30;box-shadow:0 0 0 100vmax rgba(0,0,0,.5)}}
-.acct{display:flex;flex-direction:column;gap:6px;padding:10px 12px;border:1px solid var(--line);border-radius:10px}
-.acct-st{font-size:11px;color:var(--muted)} .acct-st.ok{color:var(--up)}
 .linkbtn{background:none;border:0;padding:0;color:var(--voice-text);font-size:12.5px;text-align:left;cursor:pointer;text-decoration:underline;text-underline-offset:3px}
 .agent-row{display:flex;flex-direction:column;gap:6px;padding:8px 10px;border-radius:8px}
 .agent-row .item{padding:0}
@@ -307,6 +316,28 @@ body:not([data-screen]) .only-real{display:none !important}
 .rwz-claims{display:flex;flex-direction:column;border-top:1px solid var(--line);margin-top:4px}
 .rwz-claims div{display:flex;justify-content:space-between;padding:8px 0;font-size:14px;border-bottom:1px solid var(--line)}
 .rwz-claims div:last-child{border-bottom:0}.rwz-claims small{color:var(--muted);margin-left:6px}.rwz-claims a{color:var(--voice-text)}
+.lt-note{padding:10px 14px;border-top:1px dashed #c9c1ab;font-size:12px;line-height:1.45;color:#5a4a1a;background:#f7ecc9}.lt-note a{color:#3a2f0a}
+.pi-hero{padding:22px;border-radius:20px;background:linear-gradient(150deg,rgba(47,60,255,.28),rgba(61,220,151,.10) 60%,transparent),var(--card);border:1px solid var(--line2)}
+.pi-hero h3{margin:0 0 6px;font:900 34px/1 var(--display);text-transform:uppercase}
+.pi-hero p{margin:0;color:var(--soft);max-width:56ch;line-height:1.5}
+.pi-risk ul{margin:4px 0;padding-left:18px;display:flex;flex-direction:column;gap:6px;color:var(--soft);font-size:14px;line-height:1.45}
+.pi-risk b{color:var(--text)}
+.pi-ok{display:flex;align-items:center;gap:8px;font-size:14px;cursor:pointer}
+.pi-ok input{width:18px;height:18px;accent-color:var(--voice)}
+.pi-risk .btn{align-self:flex-start}
+.pi-h{margin:6px 0 0;font:600 13px var(--sans);color:var(--muted)}
+.pi-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.pi-card{display:flex;flex-direction:column;gap:10px;padding:16px;border-radius:16px;background:var(--card);border:1px solid var(--line2)}
+.pi-top{display:flex;align-items:center;gap:10px}
+.pi-n{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}.pi-n b{font-size:16px}.pi-n small{font-size:12px;color:var(--muted)}
+.pi-chip{font:600 11px var(--sans);border-radius:99px;padding:3px 8px;white-space:nowrap}
+.pi-chip.pre-ipo{background:rgba(255,176,32,.16);color:#FFC65C}.pi-chip.listed{background:rgba(61,220,151,.14);color:#6BE5AE}
+.pi-px{display:flex;align-items:baseline;gap:10px}.pi-px b{font:900 30px/1 var(--display)}.pi-px span{font:600 13px var(--mono)}
+.pi-meta{display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--muted)}
+.pi-acts{display:flex;flex-direction:column;gap:8px}.pi-acts .btn{width:100%}
+.pi-addr{font:11px var(--mono);color:var(--muted);text-decoration:none;align-self:center}.pi-addr:hover{color:var(--text)}
+.pi-fine{font-size:12px}
+@media (max-width:640px){.pi-grid{grid-template-columns:1fr}.pi-hero h3{font-size:28px}}
 .adm-pay{display:flex;flex-direction:column;gap:6px;align-items:flex-end}.adm-pay input{width:200px;max-width:100%;background:var(--bg);border:1px solid var(--line2);border-radius:8px;padding:7px 9px;color:var(--text);font:12px var(--mono)}
 .rwz-how{list-style:none;counter-reset:s;margin:0;padding:0;display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
 .rwz-how li{counter-increment:s;display:flex;flex-direction:column;gap:4px;padding:14px;border-radius:14px;border:1px dashed var(--line2)}
@@ -570,17 +601,21 @@ input[type=range]{width:100%;accent-color:var(--voice)}
       <span class="mark"><svg width="18" height="22" viewBox="0 0 40 48" fill="currentColor" aria-hidden="true"><rect x="7" y="6" width="6" height="24" rx="3"/><rect x="14" y="2" width="6" height="28" rx="3"/><rect x="21" y="3" width="6" height="27" rx="3"/><rect x="28" y="8" width="6" height="22" rx="3"/><rect x="7" y="20" width="27" height="24" rx="9"/><rect x="0" y="22" width="6" height="16" rx="3" transform="rotate(-28 3 30)"/></svg></span>
       <span class="word">OUTCRY</span>
     </a>
-    <div class="member"><span class="mbadge" id="badge">…</span><div><div style="font-weight:600;font-size:14px">Floor member</div><div class="mono" style="font-size:11px;color:var(--muted)" id="memberSub">connecting…</div></div></div>
-    <div class="acct" id="acct" hidden>
-      <span class="mono acct-st" id="acctState">Guest · saved in this browser only</span>
-      <button class="linkbtn" type="button" id="handleBtn">Choose your @handle</button>
-      <button class="btn" type="button" id="secureBtn">Secure with a passkey</button>
-      <button class="linkbtn" type="button" id="signInBtn">Sign in with a passkey</button>
-      <button class="linkbtn" type="button" id="tgBtn" hidden>Phone alerts: off</button>
-      <button class="linkbtn" type="button" id="signOutBtn" hidden>Sign out</button>
+    <div class="me-row" id="acct">
+      <span class="mbadge" id="badge">…</span>
+      <span class="me-t"><b id="meName">Guest</b><small id="memberSub">connecting…</small></span>
+      <button class="me-more" type="button" id="meMenuBtn" aria-haspopup="menu" aria-expanded="false" aria-controls="meMenu" aria-label="Account menu">⋯</button>
+      <div class="me-menu" id="meMenu" role="menu" hidden>
+        <button type="button" role="menuitem" id="handleBtn">Choose your name</button>
+        <button type="button" role="menuitem" id="tgBtn" hidden>Phone alerts: off</button>
+        <button type="button" role="menuitem" id="signInBtn">Sign in with a passkey</button>
+        <button type="button" role="menuitem" id="signOutBtn" hidden>Sign out</button>
+      </div>
     </div>
+    <button class="me-secure" type="button" id="secureBtn" hidden><span aria-hidden="true">🔒</span> Protect your account with a passkey</button>
     <button class="btn btn-primary" type="button" id="newSession">+ New chat</button>
     <button class="btn rw-side" type="button" id="rewardsBtn">🎁 Rewards<span class="rw-badge" id="rwBadge" hidden></span></button>
+    <button class="btn" type="button" id="preipoBtn">🚀 Pre-IPO</button>
     <button class="btn" type="button" id="marketBtn">◆ Marketplace</button>
     <button class="btn" type="button" id="plansBtn">★ Plans & fees</button>
     <button class="btn" type="button" id="adminBtn" hidden>⚑ Admin</button>
@@ -708,21 +743,25 @@ async function approval(ticketId) {
 }
 function drawAccount(st) {
   if (mode !== 'server') return;
-  $('acct').hidden = false;
   secured = !!st?.secured;
-  $('acctState').textContent = secured ? '✓ Secured with a passkey · trades need Face ID / Touch ID' : 'Guest · saved in this browser only';
-  $('acctState').className = 'mono acct-st' + (secured ? ' ok' : '');
+  $('memberSub').textContent = secured ? 'Passkey on' : 'Guest on this browser';
+  $('memberSub').classList.toggle('ok', secured);
   $('secureBtn').hidden = secured; $('signInBtn').hidden = secured; $('signOutBtn').hidden = !secured;
 }
+// Account menu (⋯): name, phone alerts, sign in / out.
+$('meMenuBtn').onclick = e => { e.stopPropagation(); const open = $('meMenu').hidden; $('meMenu').hidden = !open; $('meMenuBtn').setAttribute('aria-expanded', String(open)); if (open) $('meMenu').querySelector('button:not([hidden])')?.focus(); };
+document.addEventListener('click', e => { if (!$('meMenu').hidden && !e.target.closest('#meMenu')) { $('meMenu').hidden = true; $('meMenuBtn').setAttribute('aria-expanded', 'false'); } });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('meMenu').hidden) { $('meMenu').hidden = true; $('meMenuBtn').setAttribute('aria-expanded', 'false'); $('meMenuBtn').focus(); } });
+$('meMenu').addEventListener('click', e => { if (e.target.closest('button')) { $('meMenu').hidden = true; $('meMenuBtn').setAttribute('aria-expanded', 'false'); } });
 async function loadAccount() {
   try { drawAccount(await api('/api/auth/status')); } catch { /* ignore */ }
-  try { const me = await api('/api/me'); myHandle = me.user.handle || null; $('adminBtn').hidden = !me.isAdmin; tgState = me.telegram; $('tgBtn').hidden = !me.telegram?.available; $('tgBtn').textContent = me.telegram?.linked ? 'Phone alerts: on' : 'Phone alerts: off'; $('handleBtn').textContent = myHandle ? `@${myHandle} · change` : 'Choose your @handle'; } catch {}
+  try { const me = await api('/api/me'); myHandle = me.user.handle || null; $('adminBtn').hidden = !me.isAdmin; tgState = me.telegram; $('tgBtn').hidden = !me.telegram?.available; $('tgBtn').textContent = me.telegram?.linked ? 'Phone alerts: on' : 'Phone alerts: off'; $('handleBtn').textContent = myHandle ? 'Change your name' : 'Choose your name'; $('meName').textContent = myHandle ? '@' + myHandle : 'Guest'; } catch {}
 }
 let myHandle = null;
 async function chooseHandle() {
   const h = prompt('Your public @handle (3-16 letters, digits or _). It appears on agents you publish.', myHandle || '');
   if (!h) return false;
-  try { const r = await api('/api/me', { method: 'PATCH', body: { handle: h } }); myHandle = r.user.handle; $('handleBtn').textContent = `@${myHandle} · change`; toast(`You're @${myHandle}`); return true; }
+  try { const r = await api('/api/me', { method: 'PATCH', body: { handle: h } }); myHandle = r.user.handle; $('handleBtn').textContent = 'Change your name'; $('meName').textContent = '@' + myHandle; toast(`You're @${myHandle}`); return true; }
   catch (e) { toast(e.message); return false; }
 }
 
@@ -786,6 +825,51 @@ async function loadPending() {
     }).join('');
   } catch { /* ignore */ }
 }
+// ---------------- Pre-IPO: private companies as tokens ----------------
+async function openPrivate() {
+  const { body, close } = sheet('Pre-IPO');
+  const pct = v => v === null || v === undefined ? '' : `<span class="${v >= 0 ? 'up' : 'down'}">${v >= 0 ? '+' : ''}${v.toFixed(1)}%</span>`;
+  const compact = v => v === null || v === undefined ? '—' : v >= 1e6 ? `$${(v / 1e6).toFixed(1)}M` : v >= 1e3 ? `$${Math.round(v / 1e3)}K` : usd(v);
+  const draw = async () => {
+    body.innerHTML = '<p class="meta">Loading markets…</p>';
+    let d;
+    try { d = await api('/api/private'); } catch (e) { body.innerHTML = `<p class="meta">${esc(e.message)}</p>`; return; }
+    const pre = d.markets.filter(m => m.kind === 'pre-ipo'), listed = d.markets.filter(m => m.kind === 'listed');
+    const card = m => `<article class="pi-card">
+      <div class="pi-top">${tokenLogo(m.icon, m.name)}<span class="pi-n"><b>${esc(m.name)}</b><small>${esc(m.blurb)}</small></span>
+        <span class="pi-chip ${m.kind}">${m.kind === 'pre-ipo' ? 'Private' : `Listed ${new Date(m.listed.date + 'T12:00:00Z').toLocaleDateString([], { month: 'short', day: 'numeric' })}`}</span></div>
+      <div class="pi-px"><b>${m.priceUsd === null ? '—' : usd(m.priceUsd)}</b>${pct(m.change24hPct)}</div>
+      <div class="pi-meta"><span>Liquidity ${compact(m.liquidityUsd)}</span>${m.holders ? `<span>${m.holders.toLocaleString()} holders</span>` : ''}${m.listed ? `<span>${esc(m.listed.venue)}: ${esc(m.listed.ticker)}</span>` : ''}</div>
+      <div class="pi-acts"><button class="btn btn-primary" type="button" data-pi-buy="${esc(m.name)}" ${d.acknowledged ? '' : 'disabled'}>Buy ${esc(m.name)}</button><a class="pi-addr" href="https://solscan.io/token/${esc(m.mint)}" target="_blank" rel="noopener" title="${esc(m.mint)}">${esc(m.symbol)} · ${esc(m.mint.slice(0, 4))}…${esc(m.mint.slice(-4))} ↗</a></div>
+    </article>`;
+    body.innerHTML = `<div class="lw pi">
+      <section class="pi-hero"><h3>Trade companies before their IPO</h3>
+        <p>Buy tokens that track the value of private companies like OpenAI, with the same chat and wallet you already use. When a company goes public, its pre-IPO token can usually be swapped into tokenized shares.</p></section>
+      ${d.acknowledged ? '' : `<section class="lw-card pi-risk"><b>Before your first pre-IPO trade</b>
+        <ul><li>You buy a <b>token that tracks the company's value</b> through an investment vehicle. You don't own its shares and can't vote.</li>
+        <li>The companies <b>don't endorse these tokens</b> and some forbid share transfers. A token can lose value or be wound down.</li>
+        <li>Few people trade them, so <b>prices can jump</b> and selling a large amount can cost a lot.</li>
+        <li>Not offered to <b>US persons</b>. Check that it's allowed where you live.</li></ul>
+        <label class="pi-ok"><input type="checkbox" id="piOk"> I understand these risks</label>
+        <button class="btn btn-primary" type="button" id="piAck" disabled>Continue</button></section>`}
+      ${pre.length ? `<h4 class="pi-h">Still private</h4><div class="pi-grid">${pre.map(card).join('')}</div>` : '<p class="meta">No verified pre-IPO tokens are available right now.</p>'}
+      ${listed.length ? `<h4 class="pi-h">Just went public</h4><div class="pi-grid">${listed.map(card).join('')}</div>` : ''}
+      <p class="meta pi-fine">Tokens are issued by PreStocks and other third parties, not by Outcry or the companies. Outcry only lists tokens Jupiter has verified, and routes your trade through Jupiter at the best price. Every trade still needs your approval.</p>
+    </div>`;
+    const ok = body.querySelector('#piOk');
+    if (ok) { ok.onchange = () => { body.querySelector('#piAck').disabled = !ok.checked; }; body.querySelector('#piAck').onclick = async () => { try { await api('/api/private/ack', { method: 'POST' }); toast('Pre-IPO unlocked'); draw(); } catch (e) { toast(e.message); } }; }
+    body.querySelectorAll('[data-pi-buy]').forEach(b => b.onclick = () => {
+      close();
+      if (screen && screen !== 'real') setScreen('real', true);
+      $('cmd').value = `Buy $20 of ${b.dataset.piBuy}`;
+      $('cmd').focus(); $('cmd').setSelectionRange(5, 8);
+      toast('Change the amount if you like, then press Enter');
+    });
+  };
+  await draw();
+}
+$('preipoBtn').onclick = () => openPrivate();
+
 // ---------------- rewards: invite friends, earn a share of their fees ----------------
 let rwCache = null;
 const inviteLink = h => `${location.origin}/terminal.html?ref=${encodeURIComponent(h)}`;
@@ -1446,6 +1530,7 @@ async function renderCards(body, cards, instant = false) {
     if (c.type === 'order') body.appendChild(orderCard(c.ticket));
     else if (c.type === 'live_order') body.appendChild(liveTicket(c.quote));
     else if (c.type === 'live_withdraw') body.appendChild(withdrawTicket(c.withdrawal));
+    else if (c.type === 'private_markets') { const d = document.createElement('div'); d.className = 'fund-chat'; d.innerHTML = '<span><b>Pre-IPO markets</b><small>Companies before (and right after) they go public</small></span><button type="button" class="btn btn-primary">Open Pre-IPO</button>'; d.querySelector('button').onclick = () => openPrivate(); body.appendChild(d); }
     else if (c.type === 'fund_wallet') { const d = document.createElement('div'); d.className = 'fund-chat'; d.innerHTML = '<span><b>Add money to your real wallet</b><small>Card, Apple Pay, Google Pay, or from an exchange</small></span><button type="button" class="btn btn-primary">Add money</button>'; d.querySelector('button').onclick = () => openFund({ amountUsd: c.amountUsd }); body.appendChild(d); }
     else if (c.type === 'launch') body.appendChild(launchCard(c.ticket, c.devSharePct));
     else if (c.type === 'agent') body.appendChild(await agentCard(c, instant));
@@ -2170,7 +2255,7 @@ function liveTicket(q, { onDone, onCancel } = {}) {
   const amt = (n) => fmt(n, n >= 1000 ? 2 : 6);
   el.innerHTML = `<div class="ticket"><div class="t-head" style="background:#ff5a5a;color:#1a0f2a"><span>REAL MONEY · SOLANA</span><span class="lw-ttl"></span></div>
     <div class="lw-qbody"><div><b>${q.side.toUpperCase()} · ${esc(q.symbol)}</b><div class="meta">jupiter${q.router ? ' · ' + esc(q.router) : ''}${q.outcryFeeBps ? ` · Outcry ${(q.outcryFeeBps / 100).toFixed(1)}%` : ''}</div></div>
-    <div style="text-align:right">pay ${amt(q.payAmount)} ${esc(q.payAsset)}<br>receive ≈ ${amt(q.receiveAmount)} ${esc(q.receiveAsset)}<br><b>≈ ${usd(q.usd)}</b></div></div></div>
+    <div style="text-align:right">pay ${amt(q.payAmount)} ${esc(q.payAsset)}<br>receive ≈ ${amt(q.receiveAmount)} ${esc(q.receiveAsset)}<br><b>≈ ${usd(q.usd)}</b></div></div>${q.note ? `<div class="lt-note">⚠ ${esc(q.note)} <a href="https://solscan.io/token/${esc(q.mint)}" target="_blank" rel="noopener">Token ${esc(q.mint.slice(0, 4))}…${esc(q.mint.slice(-4))} ↗</a></div>` : ''}</div>
     <div class="live-acts"><button class="btn btn-primary" type="button" data-sign>Sign with passkey & send</button><button class="btn" type="button" data-cancel>Cancel</button></div>
     <div class="live-res meta"></div>`;
   const ttl = el.querySelector('.lw-ttl'), sg = el.querySelector('[data-sign]'), res = el.querySelector('.live-res');
@@ -2667,8 +2752,9 @@ function connectEvents() {
     if (new URLSearchParams(location.search).has('funded')) { history.replaceState(null, '', location.pathname); setTimeout(() => { toast('Payment sent. Your coins usually arrive within a few minutes.'); openFund({ watch: true }); }, 1500); }
     if (!s) { s = await api('/api/session', { method: 'POST', body: { badge: 'LOUD', jacket: 'memes', residence: 'CH', ...(ref ? { ref } : {}) } }); token = s.token; if (mode === 'server') store.set(TOKEN_KEY, token); }
     $('badge').textContent = s.user.badge;
+    $('badge').style.background = (J[s.user.jacket] || J.memes)[1];
+    if (mode !== 'server') $('memberSub').textContent = 'Demo mode';
     loadAccount();
-    $('memberSub').textContent = 'Paper + real trading';
     $('tiers').innerHTML = '<span class="eyebrow">Model tiers</span>' + s.llm.map(t => `<span><b>${t.tier}</b> ${esc(t.model)}</span>`).join('');
     if (mode === 'server') $('modePill').textContent = (s.market === 'real' ? 'PAPER MONEY · REAL MARKET' : 'PAPER MODE · SIMULATED MARKET') + (s.llm.some(t => t.live) ? ' · LIVE AI' : '');
     if (mode === 'server') {
