@@ -53,7 +53,15 @@ export interface JupToken {
 
 export interface PrivateMarket {
   company: PrivateCompany;
+  /** What a buy uses: the public share once it exists, else the pre-IPO token. */
   mint: string;
+  /** The PreStocks pre-IPO token, if any. */
+  preMint: string | null;
+  /** The tokenized public share, once the company has listed. */
+  publicMint: string | null;
+  publicSymbol: string | null;
+  /** Public now (listed by us, or a verified public-share token appeared). */
+  isPublic: boolean;
   symbol: string;
   name: string;
   icon: string | null;
@@ -65,6 +73,14 @@ export interface PrivateMarket {
 }
 
 export type TokenSearch = (query: string) => Promise<JupToken[]>;
+
+export interface IpoEvent {
+  companyId: string;
+  name: string;
+  kind: "listed" | "move" | "news";
+  text: string;
+  at: string;
+}
 
 /** Pick the one token we trust for a company, or none. */
 export function pickToken(c: PrivateCompany, list: JupToken[]): JupToken | undefined {
@@ -105,33 +121,86 @@ export class PrivateMarkets {
       for (const c of PRIVATE_COMPANIES) {
         try {
           const pin = this.pinned.get(c.id);
-          const list = await this.search(pin ?? c.search);
-          const t = pin ? list.find((x) => x.id === pin) ?? { id: pin } : pickToken(c, list);
-          if (!t) continue;
+          // Pre-IPO token (PreStocks) and public-share token, searched separately.
+          const preC = { ...c, kind: "pre-ipo" as const }, pubC = { ...c, kind: "listed" as const };
+          const preList = await this.search(c.kind === "pre-ipo" ? c.search : `${c.name} PreStocks`);
+          const pubList = await this.search(c.name);
+          let pre = pickToken(preC, preList), pub = pickToken(pubC, pubList);
+          if (pin) {
+            const pinned = [...preList, ...pubList].find((x) => x.id === pin) ?? (await this.search(pin)).find((x) => x.id === pin) ?? { id: pin };
+            if ((pinned.name ?? "").toLowerCase().includes("prestocks") || pin.startsWith("Pre")) pre = pinned; else pub = pinned;
+          }
+          const main = pub ?? pre;
+          if (!main) continue;
           next.set(c.id, {
             company: c,
-            mint: t.id,
-            symbol: t.symbol ?? c.name.toUpperCase(),
-            name: t.name ?? c.name,
-            icon: /^https:\/\//.test(t.icon ?? "") ? t.icon! : null,
-            priceUsd: t.usdPrice ?? null,
-            change24hPct: t.stats24h?.priceChange ?? null,
-            liquidityUsd: t.liquidity ?? null,
-            holders: t.holderCount ?? null,
+            mint: main.id,
+            preMint: pre?.id ?? null,
+            publicMint: pub?.id ?? null,
+            publicSymbol: pub?.symbol ?? null,
+            isPublic: c.kind === "listed" || !!pub,
+            symbol: main.symbol ?? c.name.toUpperCase(),
+            name: main.name ?? c.name,
+            icon: /^https:\/\//.test(main.icon ?? "") ? main.icon! : /^https:\/\//.test(pre?.icon ?? "") ? pre!.icon! : null,
+            priceUsd: main.usdPrice ?? null,
+            change24hPct: main.stats24h?.priceChange ?? null,
+            liquidityUsd: main.liquidity ?? null,
+            holders: main.holderCount ?? null,
             pinned: !!pin,
           });
         } catch (e) {
           this.lastError = (e as Error).message;
         }
       }
+      this.detect(next);
       if (next.size) { this.markets = next; this.at = Date.now(); }
     })().finally(() => { this.loading = undefined; });
     await this.loading;
   }
 
+  /** Called for IPO events (a company listed, a big move, admin news). */
+  onEvent?: (e: IpoEvent) => void;
+  private moveAlerted = new Map<string, string>();
+
+  /** Compare the new snapshot with the last one and raise events. */
+  private detect(next: Map<string, PrivateMarket>) {
+    const day = new Date().toISOString().slice(0, 10);
+    for (const [id, m] of next) {
+      const prev = this.markets.get(id);
+      if (prev && m.company.kind === "pre-ipo" && m.publicMint && !prev.publicMint) {
+        this.emit({ companyId: id, name: m.company.name, kind: "listed", text: `${m.company.name} is now public: its tokenized shares${m.publicSymbol ? ` (${m.publicSymbol})` : ""} are live. If you hold the pre-IPO token, convert it in one tap from Pre-IPO.` });
+      }
+      const ch = m.change24hPct;
+      if (prev && ch !== null && Math.abs(ch) >= 15 && this.moveAlerted.get(id) !== day) {
+        this.moveAlerted.set(id, day);
+        this.emit({ companyId: id, name: m.company.name, kind: "move", text: `${m.company.name} ${m.isPublic ? "shares" : "pre-IPO token"} ${ch >= 0 ? "up" : "down"} ${Math.abs(ch).toFixed(1)}% in 24h${m.priceUsd !== null ? `, now $${m.priceUsd.toFixed(2)}` : ""}.` });
+      }
+    }
+  }
+
+  emit(e: Omit<IpoEvent, "at">) {
+    this.onEvent?.({ ...e, at: new Date().toISOString() });
+  }
+
+  /** A held pre-IPO token that can now be swapped into public shares. */
+  conversionFor(mint: string) {
+    const m = [...this.markets.values()].find((x) => x.preMint === mint && x.publicMint);
+    return m ? { companyId: m.company.id, name: m.company.name, fromMint: mint, toMint: m.publicMint!, toSymbol: m.publicSymbol ?? m.company.listed?.ticker ?? "shares" } : undefined;
+  }
+
+  /** Every mint (pre-IPO or public) that belongs to a company. */
+  mintsOf(companyId: string) {
+    const m = this.markets.get(companyId);
+    return m ? [m.preMint, m.publicMint].filter((x): x is string => !!x) : [];
+  }
+
+  get(companyId: string) {
+    return this.markets.get(companyId);
+  }
+
   async list() {
     await this.refresh().catch(() => undefined);
-    const order = (m: PrivateMarket) => (m.company.kind === "pre-ipo" ? 0 : 1);
+    const order = (m: PrivateMarket) => (m.isPublic ? 1 : 0);
     return [...this.markets.values()].sort((a, b) => order(a) - order(b) || (b.liquidityUsd ?? 0) - (a.liquidityUsd ?? 0));
   }
 
@@ -147,17 +216,18 @@ export class PrivateMarkets {
 
   /** Market for a mint, if it is one of ours. */
   byMint(mint: string) {
-    return [...this.markets.values()].find((m) => m.mint === mint);
+    return [...this.markets.values()].find((m) => m.mint === mint || m.preMint === mint || m.publicMint === mint);
   }
 
   /** The plain-language warning shown on every ticket for these tokens. */
   noteFor(mint: string): string | undefined {
     const m = this.byMint(mint);
     if (!m) return undefined;
-    if (m.company.kind === "pre-ipo") {
+    if (mint === m.preMint) {
       return `Pre-IPO token: it tracks ${m.company.name}'s private valuation through an investment vehicle (SPV). You don't own ${m.company.name} shares, ${m.company.name} doesn't endorse it, and prices can swing hard on thin trading. Not offered to US persons.`;
     }
-    return `Tokenized ${m.company.name} share (${m.company.listed?.venue}: ${m.company.listed?.ticker}), issued by a third party. It tracks the listed stock but isn't the share itself. Not offered to US persons.`;
+    const where = m.company.listed ? ` (${m.company.listed.venue}: ${m.company.listed.ticker})` : "";
+    return `Tokenized ${m.company.name} share${where}, issued by a third party. It tracks the listed stock but isn't the share itself. Not offered to US persons.`;
   }
 
   status() {

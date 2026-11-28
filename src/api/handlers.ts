@@ -561,11 +561,43 @@ export function createHandlers(app: Outcry, orch: Orchestrator, router: ModelRou
   });
   // --- private markets: pre-IPO tokens and freshly listed tokenized shares ------------
   route("GET", "/api/private", async ({ uid }) => {
-    const list = opts.privateMarkets ? await opts.privateMarkets.list() : [];
+    const pm = opts.privateMarkets;
+    const list = pm ? await pm.list() : [];
+    const u = app.users.get(uid);
+    // Pre-IPO tokens this user holds that can now become public shares.
+    let conversions: { companyId: string; name: string; fromMint: string; toMint: string; toSymbol: string; amount: number; usd: number | null }[] = [];
+    if (pm && opts.live) {
+      const port = await opts.live.portfolio(uid).catch(() => null);
+      conversions = (port?.tokens ?? []).flatMap((t) => { const c = pm.conversionFor(t.mint); return c && t.amount > 0 ? [{ ...c, amount: t.amount, usd: t.usd }] : []; });
+    }
     return {
-      acknowledged: !!app.users.get(uid).privateMarketsAck,
-      markets: list.map((m) => ({ id: m.company.id, name: m.company.name, kind: m.company.kind, blurb: m.company.blurb, listed: m.company.listed ?? null, mint: m.mint, symbol: m.symbol, icon: m.icon, priceUsd: m.priceUsd, change24hPct: m.change24hPct, liquidityUsd: m.liquidityUsd, holders: m.holders, note: opts.privateMarkets!.noteFor(m.mint) })),
+      acknowledged: !!u.privateMarketsAck,
+      watching: u.ipoWatch ?? [],
+      conversions,
+      markets: list.map((m) => ({ id: m.company.id, name: m.company.name, kind: m.isPublic ? "listed" : "pre-ipo", blurb: m.isPublic && m.company.kind === "pre-ipo" ? `${m.company.name} is public now.` : m.company.blurb, listed: m.company.listed ?? (m.isPublic ? { date: null, venue: null, ticker: m.publicSymbol } : null), mint: m.mint, symbol: m.symbol, icon: m.icon, priceUsd: m.priceUsd, change24hPct: m.change24hPct, liquidityUsd: m.liquidityUsd, holders: m.holders, note: pm!.noteFor(m.mint), events: (app.growth.ipoEvents.get(m.company.id) ?? []).slice(0, 3) })),
     };
+  });
+  route("POST", "/api/private/watch", ({ uid, body }) => {
+    const b = z.object({ id: z.string().max(40), on: z.boolean() }).parse(body);
+    const u = app.users.get(uid);
+    const set = new Set(u.ipoWatch ?? []);
+    if (b.on) set.add(b.id); else set.delete(b.id);
+    u.ipoWatch = [...set].slice(0, 50);
+    return { watching: u.ipoWatch };
+  });
+  route("POST", "/api/private/convert", async ({ uid, body }) => {
+    const b = z.object({ fromMint: z.string(), pct: z.number().min(1).max(100).default(100) }).parse(body);
+    const c = opts.privateMarkets?.conversionFor(b.fromMint);
+    if (!c) throw new HttpError(404, "This token can't be converted yet");
+    return live().quoteConvert(uid, secured(uid), { fromMint: c.fromMint, toMint: c.toMint, pct: b.pct });
+  });
+  route("POST", "/api/admin/private/:id/news", ({ uid, params, body }) => {
+    if (!isAdmin(uid)) throw new HttpError(403, "Admins only");
+    const b = z.object({ text: z.string().min(5).max(280) }).parse(body);
+    const m = opts.privateMarkets?.get(params.id!);
+    if (!m) throw new HttpError(404, "Unknown company");
+    opts.privateMarkets!.emit({ companyId: params.id!, name: m.company.name, kind: "news", text: `${m.company.name}: ${b.text.trim()}` });
+    return { ok: true };
   });
   route("POST", "/api/private/ack", ({ uid }) => {
     app.users.get(uid).privateMarketsAck = new Date().toISOString();

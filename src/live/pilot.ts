@@ -328,6 +328,58 @@ export class LivePilot {
     return pub;
   }
 
+  /**
+   * Swap one token straight into another, e.g. a pre-IPO token into the company's
+   * tokenized public shares after its IPO. Executes like any other quote.
+   */
+  async quoteConvert(userId: string, hasPasskey: boolean, req: { fromMint: string; toMint: string; pct?: number }): Promise<Omit<LiveQuote, "transaction" | "requestId" | "userId">> {
+    this.must(userId, hasPasskey);
+    const w = this.d.wallets.get(userId);
+    if (!w) throw new Error("Create your real wallet first");
+    if (!isMint(req.fromMint) || !isMint(req.toMint) || req.fromMint === req.toMint) throw new Error("Pick two different tokens to convert between");
+    const pct = Math.min(100, Math.max(1, Number(req.pct ?? 100)));
+    const held = (await this.d.rpc.tokens(w.address)).find((t) => t.mint === req.fromMint);
+    if (!held || BigInt(held.raw) <= 0n) throw new Error("You don't hold that token");
+    if ((await this.d.rpc.solBalance(w.address)) < 0.001) throw new Error("You need a little SOL for the network fee");
+    const amount = pct >= 100 ? BigInt(held.raw) : (BigInt(held.raw) * BigInt(Math.round(pct * 100))) / 10_000n;
+    if (amount <= 0n) throw new Error("Nothing to convert");
+    const info = await this.d.tokenInfo([req.fromMint, req.toMint]).catch(() => ({} as Record<string, TokenInfo>));
+    const from = info[req.fromMint], to = info[req.toMint];
+    const order = await this.d.jupiter.order({ inputMint: req.fromMint, outputMint: req.toMint, amount, taker: w.address });
+    if (!order.transaction) throw new Error("No route between these two tokens right now");
+    const payAmount = Number(amount) / 10 ** held.decimals;
+    const toDecimals = to?.decimals ?? (await this.decimalsOf(req.toMint));
+    const receiveAmount = Number(order.outAmount) / 10 ** toDecimals;
+    const usd = from?.usdPrice ? payAmount * from.usdPrice : to?.usdPrice ? receiveAmount * to.usdPrice : 0;
+    const q: LiveQuote = {
+      id: `lq_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+      userId,
+      side: "buy",
+      mint: req.toMint,
+      symbol: to?.symbol ?? short(req.toMint),
+      inputMint: req.fromMint,
+      outputMint: req.toMint,
+      inAmount: amount.toString(),
+      outAmount: order.outAmount,
+      payAmount,
+      payAsset: from?.symbol ?? short(req.fromMint),
+      receiveAmount,
+      receiveAsset: to?.symbol ?? short(req.toMint),
+      base: "USDC",
+      usd,
+      feeBps: order.feeBps,
+      outcryFeeBps: this.referralBps(order),
+      router: order.router,
+      requestId: order.requestId,
+      transaction: order.transaction,
+      expiresAt: Date.now() + QUOTE_TTL_MS,
+      ...(this.d.assetNote?.(req.toMint) ? { note: this.d.assetNote(req.toMint) } : {}),
+    };
+    this.quotes.set(q.id, q);
+    const { transaction: _t, requestId: _r, userId: _u, ...pub } = q;
+    return pub;
+  }
+
   /** Build one Jupiter order against a base asset (SOL or USDC), with the pilot's checks. */
   private async buildOrder(userId: string, address: string, req: { side: "buy" | "sell"; usd?: number; pct?: number }, mint: string, symbol: string, base: "SOL" | "USDC", solUsd: number) {
     const baseMint = base === "SOL" ? SOL_MINT : USDC_MINT;

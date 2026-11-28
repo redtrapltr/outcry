@@ -334,7 +334,12 @@ body:not([data-screen]) .only-real{display:none !important}
 .pi-chip.pre-ipo{background:rgba(255,176,32,.16);color:#FFC65C}.pi-chip.listed{background:rgba(61,220,151,.14);color:#6BE5AE}
 .pi-px{display:flex;align-items:baseline;gap:10px}.pi-px b{font:900 30px/1 var(--display)}.pi-px span{font:600 13px var(--mono)}
 .pi-meta{display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--muted)}
-.pi-acts{display:flex;flex-direction:column;gap:8px}.pi-acts .btn{width:100%}
+.pi-acts{display:flex;flex-direction:column;gap:8px}
+.pi-row{display:flex;gap:8px}.pi-row .btn-primary{flex:1}
+.pi-watch{white-space:nowrap;padding-left:12px;padding-right:12px}.pi-watch.on{border-color:#FFB020;color:#FFC65C}
+.pi-news{display:flex;gap:8px;align-items:baseline;font-size:13px;line-height:1.4;color:var(--soft);background:var(--bg);border-radius:10px;padding:8px 10px}
+.pi-news-k{font:700 10px var(--mono);letter-spacing:.06em;color:#FFC65C;flex:none}.pi-news small{margin-left:auto;color:var(--muted);flex:none;font-size:11px}
+.pi-conv{border-color:rgba(61,220,151,.45);background:rgba(61,220,151,.07)}.pi-conv .lw-row{gap:12px;flex-wrap:wrap}
 .pi-addr{font:11px var(--mono);color:var(--muted);text-decoration:none;align-self:center}.pi-addr:hover{color:var(--text)}
 .pi-fine{font-size:12px}
 @media (max-width:640px){.pi-grid{grid-template-columns:1fr}.pi-hero h3{font-size:28px}}
@@ -837,14 +842,16 @@ async function openPrivate() {
     const pre = d.markets.filter(m => m.kind === 'pre-ipo'), listed = d.markets.filter(m => m.kind === 'listed');
     const card = m => `<article class="pi-card">
       <div class="pi-top">${tokenLogo(m.icon, m.name)}<span class="pi-n"><b>${esc(m.name)}</b><small>${esc(m.blurb)}</small></span>
-        <span class="pi-chip ${m.kind}">${m.kind === 'pre-ipo' ? 'Private' : `Listed ${new Date(m.listed.date + 'T12:00:00Z').toLocaleDateString([], { month: 'short', day: 'numeric' })}`}</span></div>
+        <span class="pi-chip ${m.kind}">${m.kind === 'pre-ipo' ? 'Private' : m.listed?.date ? `Listed ${new Date(m.listed.date + 'T12:00:00Z').toLocaleDateString([], { month: 'short', day: 'numeric' })}` : 'Public now'}</span></div>
       <div class="pi-px"><b>${m.priceUsd === null ? '—' : usd(m.priceUsd)}</b>${pct(m.change24hPct)}</div>
-      <div class="pi-meta"><span>Liquidity ${compact(m.liquidityUsd)}</span>${m.holders ? `<span>${m.holders.toLocaleString()} holders</span>` : ''}${m.listed ? `<span>${esc(m.listed.venue)}: ${esc(m.listed.ticker)}</span>` : ''}</div>
-      <div class="pi-acts"><button class="btn btn-primary" type="button" data-pi-buy="${esc(m.name)}" ${d.acknowledged ? '' : 'disabled'}>Buy ${esc(m.name)}</button><a class="pi-addr" href="https://solscan.io/token/${esc(m.mint)}" target="_blank" rel="noopener" title="${esc(m.mint)}">${esc(m.symbol)} · ${esc(m.mint.slice(0, 4))}…${esc(m.mint.slice(-4))} ↗</a></div>
+      <div class="pi-meta"><span>Liquidity ${compact(m.liquidityUsd)}</span>${m.holders ? `<span>${m.holders.toLocaleString()} holders</span>` : ''}${m.listed?.venue ? `<span>${esc(m.listed.venue)}: ${esc(m.listed.ticker)}</span>` : ''}</div>
+      ${m.events?.length ? `<div class="pi-news"><span class="pi-news-k">${m.events[0].kind === 'listed' ? 'IPO' : m.events[0].kind === 'move' ? 'Move' : 'News'}</span>${esc(m.events[0].text.replace(new RegExp('^' + m.name + ': '), ''))}<small>${new Date(m.events[0].at).toLocaleDateString([], { month: 'short', day: 'numeric' })}</small></div>` : ''}
+      <div class="pi-acts"><div class="pi-row"><button class="btn btn-primary" type="button" data-pi-buy="${esc(m.name)}" ${d.acknowledged ? '' : 'disabled'}>Buy ${esc(m.name)}</button><button class="btn pi-watch ${d.watching.includes(m.id) ? 'on' : ''}" type="button" data-pi-watch="${esc(m.id)}" aria-pressed="${d.watching.includes(m.id)}" title="${d.watching.includes(m.id) ? 'Stop watching' : 'Get IPO news and big moves'}">${d.watching.includes(m.id) ? '🔔 Watching' : '🔔 Watch'}</button></div><a class="pi-addr" href="https://solscan.io/token/${esc(m.mint)}" target="_blank" rel="noopener" title="${esc(m.mint)}">${esc(m.symbol)} · ${esc(m.mint.slice(0, 4))}…${esc(m.mint.slice(-4))} ↗</a></div>
     </article>`;
     body.innerHTML = `<div class="lw pi">
       <section class="pi-hero"><h3>Trade companies before their IPO</h3>
         <p>Buy tokens that track the value of private companies like OpenAI, with the same chat and wallet you already use. When a company goes public, its pre-IPO token can usually be swapped into tokenized shares.</p></section>
+      ${d.conversions.map(c => `<section class="lw-card pi-conv"><div class="lw-row"><span><b>${esc(c.name)} is public now</b><br><span class="meta">Swap your pre-IPO token into ${esc(c.toSymbol)}, its tokenized shares, in one step.${c.usd ? ` You hold about ${usd(c.usd)}.` : ''}</span></span><button class="btn btn-primary" type="button" data-pi-conv="${esc(c.fromMint)}">Convert to ${esc(c.toSymbol)}</button></div><div class="pi-conv-t"></div></section>`).join('')}
       ${d.acknowledged ? '' : `<section class="lw-card pi-risk"><b>Before your first pre-IPO trade</b>
         <ul><li>You buy a <b>token that tracks the company's value</b> through an investment vehicle. You don't own its shares and can't vote.</li>
         <li>The companies <b>don't endorse these tokens</b> and some forbid share transfers. A token can lose value or be wound down.</li>
@@ -858,6 +865,16 @@ async function openPrivate() {
     </div>`;
     const ok = body.querySelector('#piOk');
     if (ok) { ok.onchange = () => { body.querySelector('#piAck').disabled = !ok.checked; }; body.querySelector('#piAck').onclick = async () => { try { await api('/api/private/ack', { method: 'POST' }); toast('Pre-IPO unlocked'); draw(); } catch (e) { toast(e.message); } }; }
+    body.querySelectorAll('[data-pi-watch]').forEach(b => b.onclick = async () => {
+      const on = b.getAttribute('aria-pressed') !== 'true';
+      try { await api('/api/private/watch', { method: 'POST', body: { id: b.dataset.piWatch, on } }); b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); b.textContent = on ? '🔔 Watching' : '🔔 Watch'; toast(on ? "You'll get IPO news and big moves for this company" : 'Stopped watching'); } catch (e) { toast(e.message); }
+    });
+    body.querySelectorAll('[data-pi-conv]').forEach(b => b.onclick = async () => {
+      const host = b.closest('.pi-conv').querySelector('.pi-conv-t');
+      b.disabled = true; host.innerHTML = '<p class="meta">Finding the best route…</p>';
+      try { const q = await api('/api/private/convert', { method: 'POST', body: { fromMint: b.dataset.piConv } }); host.innerHTML = ''; host.appendChild(liveTicket(q, { onDone: r => { if (r?.status === 'confirmed') { toast('Converted to public shares'); setTimeout(draw, 2500); } } })); }
+      catch (e) { host.innerHTML = `<p class="meta down">${esc(e.message)}</p>`; b.disabled = false; }
+    });
     body.querySelectorAll('[data-pi-buy]').forEach(b => b.onclick = () => {
       close();
       if (screen && screen !== 'real') setScreen('real', true);
@@ -2581,10 +2598,20 @@ async function openAdmin() {
       <section class="lw-card"><b>Reward payouts</b><span class="meta">Send each amount in USDC from your treasury wallet (e.g. Phantom) to the address shown, then paste the transaction signature.</span>
         ${claims.length ? `<div class="lw-list">${claims.map(c => `<div><span><b>${usd(c.usd)}</b> to @${esc(c.handle || '?')}<br><span class="meta">${new Date(c.at).toLocaleString()} · referrals ${usd(c.referralUsd)}${c.rebateUsd > 0.005 ? ` · rebates ${usd(c.rebateUsd)}` : ''}</span><br><button class="linkbtn" type="button" data-copyaddr="${esc(c.address)}">${esc(c.address.slice(0, 6) + '…' + c.address.slice(-6))} · copy</button></span><span class="adm-pay"><input placeholder="Transaction signature" data-sig="${c.id}" aria-label="Transaction signature for ${usd(c.usd)} to @${esc(c.handle || '?')}"><button class="btn btn-sm btn-primary" type="button" data-paid="${c.id}">Mark paid</button></span></div>`).join('')}</div>` : '<span class="meta">No payouts waiting.</span>'}
       </section>
+      <section class="lw-card"><b>IPO news</b><span class="meta">Sends a note to everyone watching the company or holding its tokens (in the app and on their phone).</span>
+        <form class="lw-form" id="admNews"><label>Company<select name="id">${['openai', 'anduril', 'xai', 'kalshi', 'polymarket', 'stripe', 'anthropic', 'spacex'].map(x => `<option value="${x}">${x}</option>`).join('')}</select></label>
+        <label>Message<input name="text" maxlength="280" placeholder="e.g. filed confidentially for an IPO" required></label><button class="btn btn-primary" type="submit">Send to watchers</button></form>
+      </section>
       <section class="lw-card"><b>Live access requests</b>
         ${list.length ? `<div class="lw-list">${list.map(r => `<div><span><b>@${esc(r.handle || '?')}</b> ${r.secured ? '<span class="lw-pill">passkey ✓</span>' : '<span class="lw-pill red">no passkey</span>'}<br><span class="meta">${new Date(r.at).toLocaleString()}${r.note ? ' · ' + esc(r.note) : ''}</span></span><span><button class="btn btn-sm" type="button" data-ok="${r.userId}">Approve</button> <button class="btn btn-sm" type="button" data-no="${r.userId}">Deny</button></span></div>`).join('')}</div>` : '<span class="meta">No pending requests.</span>'}
       </section></div>`;
   };
+  body.addEventListener('submit', async e => {
+    if (e.target.id !== 'admNews') return;
+    e.preventDefault();
+    const f = new FormData(e.target);
+    try { await api(`/api/admin/private/${f.get('id')}/news`, { method: 'POST', body: { text: String(f.get('text')) } }); toast('Sent to watchers'); e.target.reset(); } catch (err) { toast(err.message); }
+  });
   body.addEventListener('click', async e => {
     const cp = e.target.closest('[data-copyaddr]');
     if (cp) { try { await navigator.clipboard.writeText(cp.dataset.copyaddr); toast('Address copied'); } catch { prompt('Address', cp.dataset.copyaddr); } return; }

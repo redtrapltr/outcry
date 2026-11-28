@@ -41,3 +41,29 @@ describe("private markets", () => {
     expect((await pm.list())[0]!.pinned).toBe(true);
   });
 });
+
+describe("IPO watch", () => {
+  it("raises one 'listed' event when a verified public share appears, then offers conversion", async () => {
+    let listed = false;
+    const PRE = "PreOpenAIxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx1";
+    const PUB = "OPAIpub1111111111111111111111111111111111111";
+    const pm = new PrivateMarkets(async (q) => {
+      const out: JupToken[] = [{ id: PRE, name: "OpenAI PreStocks", symbol: "OPENAI", isVerified: true, liquidity: 1e6, usdPrice: 1700 }];
+      if (listed && !/prestocks/i.test(q)) out.push({ id: PUB, name: "OpenAI tokenized stock", symbol: "OPAIx", isVerified: true, liquidity: 3e6, usdPrice: 120 });
+      return out;
+    }, new Map(), 0);
+    const events: string[] = [];
+    pm.onEvent = (e) => events.push(`${e.kind}:${e.companyId}`);
+    await pm.refresh(true);
+    expect(pm.get("openai")!.isPublic).toBe(false);
+    expect(pm.conversionFor(PRE)).toBeUndefined();
+    listed = true;
+    await pm.refresh(true);
+    await pm.refresh(true);
+    expect(events.filter((e) => e === "listed:openai")).toHaveLength(1);
+    expect(pm.get("openai")!.mint).toBe(PUB); // new buys get the public share
+    expect(pm.conversionFor(PRE)).toMatchObject({ toMint: PUB, toSymbol: "OPAIx" });
+    expect(pm.noteFor(PRE)).toMatch(/Pre-IPO token/);
+    expect(pm.noteFor(PUB)).toMatch(/Tokenized OpenAI share/);
+  });
+});

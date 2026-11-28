@@ -330,6 +330,8 @@ export interface UserProfile {
   onboardingRewardUsd?: number;
   /** When the user accepted the pre-IPO / private markets risks. */
   privateMarketsAck?: string;
+  /** Companies this user watches for IPO news (Pre-IPO). */
+  ipoWatch?: string[];
   mainWallet: { solana: string; evm: string };
   balances: WalletBalance;
   /** Median order size in USD, used by the amount-sanity check. */

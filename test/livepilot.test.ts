@@ -185,6 +185,17 @@ describe("pay with USDC and stock spreads", () => {
     expect(s.calls.orders.at(-1)!.get("amount")).toBe("4000000");
   });
 
+  it("converts a held pre-IPO token straight into public shares", async () => {
+    const s = setup({ tokenRaw: "1000000000" });
+    await s.pilot.createWallet(s.u.id, true);
+    const TO = "So1PubShare2222222222222222222222222222222";
+    const q = await s.pilot.quoteConvert(s.u.id, true, { fromMint: MINT, toMint: TO, pct: 100 });
+    expect(s.calls.orders.at(-1)!.get("inputMint")).toBe(MINT);
+    expect(s.calls.orders.at(-1)!.get("outputMint")).toBe(TO);
+    expect(q.mint).toBe(TO);
+    await expect(s.pilot.quoteConvert(s.u.id, true, { fromMint: MINT, toMint: MINT })).rejects.toThrow(/two different/);
+  });
+
   it("refuses a pre-IPO buy until the user accepted the risks, and puts the risk note on the ticket", async () => {
     const s = setup();
     await s.pilot.createWallet(s.u.id, true);

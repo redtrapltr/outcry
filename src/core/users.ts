@@ -76,6 +76,11 @@ export class UserStore {
     return false;
   }
 
+  /** Every user id (for fan-out notifications). */
+  ids(): string[] {
+    return [...this.users.keys()];
+  }
+
   get(id: string): UserProfile {
     const u = this.users.get(id);
     if (!u) throw new Error("unknown user");

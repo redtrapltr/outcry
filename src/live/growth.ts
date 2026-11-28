@@ -93,6 +93,8 @@ export class Growth {
   readonly lifetimeRewards = new Map<string, number>();
   /** Cash-out requests for rewards (referrals + fee rebates), paid by an admin to the user's Outcry wallet. */
   readonly rewardClaims = new Map<string, RewardClaim>();
+  /** IPO watch: recent events per company (newest first, max 10). */
+  readonly ipoEvents = new Map<string, { companyId: string; name: string; kind: string; text: string; at: string }[]>();
   /** AI fuel payments waiting for on-chain confirmation (withdrawal id -> order). Persisted so a restart can't lose one. */
   readonly fuelOrders = new Map<string, { userId: string; pack: string; mint: string | null; amount: number; used?: boolean; at: string }>();
   /** The user's active plan (free when none or expired). */

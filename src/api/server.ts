@@ -144,6 +144,21 @@ export async function buildServer(opts: ServerOptions = {}) {
     if (!r.ok) throw new Error(`Jupiter token search ${r.status}`);
     return (await r.json()) as JupToken[];
   });
+  // IPO watch: tell watchers and anyone who traded the company's tokens.
+  privateMarkets.onEvent = (e) => {
+    const list = app.growth.ipoEvents.get(e.companyId) ?? [];
+    app.growth.ipoEvents.set(e.companyId, [e, ...list].slice(0, 10));
+    const mints = new Set(privateMarkets.mintsOf(e.companyId));
+    const holders = new Set<string>();
+    if (livePilot) for (const [uid, trades] of livePilot.trades) if (trades.some((t) => mints.has(t.mint))) holders.add(uid);
+    for (const uid of app.users.ids()) {
+      const u = app.users.get(uid);
+      if (!holders.has(uid) && !u.ipoWatch?.includes(e.companyId)) continue;
+      app.bus.publish({ type: "agent.activity", userId: uid, agentId: "", message: `IPO watch · ${e.text}` });
+      void telegram?.notify(uid, `📈 IPO watch · ${e.text}`);
+    }
+    app.audit.append("system", "ipo.event", { companyId: e.companyId, kind: e.kind, text: e.text });
+  };
   if (process.env.JUPITER_API_KEY) {
     void privateMarkets.refresh().catch(() => undefined);
     setInterval(() => void privateMarkets.refresh().catch(() => undefined), 30 * 60_000).unref();
