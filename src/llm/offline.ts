@@ -229,6 +229,7 @@ export class OfflineProvider implements ModelProvider {
     const intent = classify(text);
     const call = (name: string, input: unknown): ChatResponse => ({ content: [{ type: "tool_use", id: id(), name, input }], stopReason: "tool_use", usage, model: "offline" });
     if (ADD_FUNDS.test(text)) return call("open_add_funds", {});
+    if (/\b(early rounds?|seed (rounds?|sales?|raises?)|ico|launchpad|token sales?|metadao|get in early)\b/i.test(text)) return call("list_early_rounds", {});
     if (PRE_IPO.test(text) && !/\b(buy|sell)\b/i.test(text)) return call("list_private_markets", {});
     if (PRE_IPO.test(text) && /\b(buy|sell)\b/i.test(text)) return call("propose_real_order", parseRealOrder(text));
     const fa = parseAgentFunding(text);

@@ -53,6 +53,7 @@ export interface HandlerOptions {
   live?: LivePilot;
   /** Pre-IPO and freshly listed tokenized shares. */
   privateMarkets?: import("../live/private.js").PrivateMarkets;
+  earlyRounds?: import("../live/early.js").EarlyRounds;
   /** Card on-ramp (MoonPay) into the user's real wallet. */
   onramp?: import("../live/onramp.js").MoonPayOnramp;
   /** Real pump.fun launches (PumpPortal + Jito), when live trading is configured. */
@@ -576,6 +577,19 @@ export function createHandlers(app: Outcry, orch: Orchestrator, router: ModelRou
       conversions,
       markets: list.map((m) => ({ id: m.company.id, name: m.company.name, kind: m.isPublic ? "listed" : "pre-ipo", blurb: m.isPublic && m.company.kind === "pre-ipo" ? `${m.company.name} is public now.` : m.company.blurb, listed: m.company.listed ?? (m.isPublic ? { date: null, venue: null, ticker: m.publicSymbol } : null), mint: m.mint, symbol: m.symbol, icon: m.icon, priceUsd: m.priceUsd, change24hPct: m.change24hPct, liquidityUsd: m.liquidityUsd, holders: m.holders, note: pm!.noteFor(m.mint), events: (app.growth.ipoEvents.get(m.company.id) ?? []).slice(0, 3) })),
     };
+  });
+  route("GET", "/api/early", async () => ({ rounds: opts.earlyRounds ? await opts.earlyRounds.list() : [] }));
+  route("POST", "/api/admin/early", ({ uid, body }) => {
+    if (!isAdmin(uid)) throw new HttpError(403, "Admins only");
+    const b = z.object({ name: z.string().min(2).max(60), url: z.string().url().max(300).refine((u) => u.startsWith("https://"), "Use an https link"), blurb: z.string().max(220).optional(), goalUsd: z.number().positive().max(1e10).optional(), endsAt: z.string().datetime().optional() }).parse(body);
+    const id = `manual:${Date.now().toString(36)}`;
+    app.growth.earlyRounds.set(id, { id, ...b, addedBy: app.users.get(uid).handle ?? uid, at: new Date().toISOString() });
+    return { id };
+  });
+  route("DELETE", "/api/admin/early/:id", ({ uid, params }) => {
+    if (!isAdmin(uid)) throw new HttpError(403, "Admins only");
+    app.growth.earlyRounds.delete(params.id!);
+    return { ok: true };
   });
   route("POST", "/api/private/watch", ({ uid, body }) => {
     const b = z.object({ id: z.string().max(40), on: z.boolean() }).parse(body);

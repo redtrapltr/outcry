@@ -159,6 +159,12 @@ export const TOOLS: ToolDef[] = [
     input_schema: { type: "object", properties: { amount_usd: { type: "number" } } },
   },
   {
+    name: "list_early_rounds",
+    kind: "read",
+    description: "Live early-stage token raises for brand-new projects (MetaDAO launchpad and hand-picked ones): goal, amount committed, backers, time left, link to join. Use for seed rounds, ICOs, launchpads, 'get in early'. These are crypto projects, not company shares; users join on the launchpad's own page.",
+    input_schema: { type: "object", properties: {} },
+  },
+  {
     name: "list_private_markets",
     kind: "read",
     description: "Pre-IPO markets: verified Solana tokens tracking private companies (e.g. OpenAI, xAI, Anduril via PreStocks) and freshly listed companies' tokenized public shares (Anthropic, SpaceX). Returns prices, liquidity and mints, and shows the Pre-IPO card. Use for questions about pre-IPO, private companies, or buying a company before its IPO.",

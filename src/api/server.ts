@@ -15,6 +15,7 @@ import { TokenLookup } from "../data/lookup.js";
 import { turnkeyFromEnv } from "../wallet/turnkey.js";
 import { onrampFromEnv } from "../live/onramp.js";
 import { PrivateMarkets, type JupToken } from "../live/private.js";
+import { EarlyRounds } from "../live/early.js";
 import { LivePilot, pilotConfigFromEnv, type TokenInfo } from "../live/pilot.js";
 import { JupiterSwap, SolanaRpc } from "../live/chain.js";
 import { SpreadScanner, type StockPair } from "../live/spreads.js";
@@ -144,6 +145,14 @@ export async function buildServer(opts: ServerOptions = {}) {
     if (!r.ok) throw new Error(`Jupiter token search ${r.status}`);
     return (await r.json()) as JupToken[];
   });
+  // Early rounds: live MetaDAO raises (read-only) plus admin-added ones.
+  const earlyRounds = new EarlyRounds(async () => {
+    const r = await fetch("https://market-api.metadao.fi/api/launches/live", { signal: AbortSignal.timeout(10_000) });
+    if (!r.ok) throw new Error(`MetaDAO ${r.status}`);
+    return r.json();
+  }, () => [...app.growth.earlyRounds.values()]);
+  orch.tools.earlyRounds = earlyRounds;
+
   // IPO watch: tell watchers and anyone who traded the company's tokens.
   privateMarkets.onEvent = (e) => {
     const list = app.growth.ipoEvents.get(e.companyId) ?? [];
@@ -285,6 +294,7 @@ export async function buildServer(opts: ServerOptions = {}) {
     auth,
     live: livePilot,
     privateMarkets,
+    earlyRounds,
     onramp: onrampFromEnv(process.env),
     launcher,
     telegram,
@@ -295,6 +305,7 @@ export async function buildServer(opts: ServerOptions = {}) {
       marketData: { prices: live ? live.status() : "simulated", pumpfun: pump ? pump.status() : "simulated launches", holders: holderPoll ? holderPoll.status() : null, stocks: stocks ? stocks.status() : null, solanaRpc: rpcStatus },
       liveTrading: liveStatus,
       privateMarkets: privateMarkets.status(),
+      earlyRounds: earlyRounds.status(),
       cardDeposits: onrampFromEnv(process.env)?.status() ?? "off (set MOONPAY_API_KEY and MOONPAY_SECRET_KEY)",
       realLaunches: { configured: !!launcher, pinata: pinataStatus, jito: process.env.JITO_BUNDLE_URL ? "custom" : "default block engine" },
       telegram: telegram ? telegram.status() : "off (set TELEGRAM_BOT_TOKEN and TELEGRAM_BOT_USERNAME)",

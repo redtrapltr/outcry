@@ -25,7 +25,8 @@ export type Card =
   | { type: "live_order"; quote: Record<string, unknown> }
   | { type: "live_withdraw"; withdrawal: Record<string, unknown> }
   | { type: "fund_wallet"; amountUsd?: number }
-  | { type: "private_markets" };
+  | { type: "private_markets" }
+  | { type: "early_rounds" };
 
 export interface BlueprintNode {
   key: "goal" | "markets" | "signals" | "risk" | "execution";
@@ -126,6 +127,7 @@ export class ToolExecutor {
   /** Real-money pilot, when configured on the server. */
   live?: { pilot: import("../live/pilot.js").LivePilot; secured: (userId: string) => boolean };
   privateMarkets?: import("../live/private.js").PrivateMarkets;
+  earlyRounds?: import("../live/early.js").EarlyRounds;
   constructor(private app: Outcry) {}
 
   wrapForModel(name: string, outcome: ToolOutcome): string {
@@ -285,6 +287,12 @@ export class ToolExecutor {
           const amt = Number(i.amount_usd);
           const has = !!this.live.pilot.status(userId, this.live.secured(userId)).wallet;
           return { ok: true, card: { type: "fund_wallet", ...(amt > 0 ? { amountUsd: Math.round(amt) } : {}) }, result: { summary: has ? "Here's how to add money to your real wallet: pay by card, Apple Pay or Google Pay, or send SOL from an exchange. The coins go straight to your own wallet." : "First you'll create your real wallet (one tap), then you can add money by card, Apple Pay or Google Pay, or send SOL from an exchange." } };
+        }
+        case "list_early_rounds": {
+          if (!this.earlyRounds) return { ok: false, result: { error: "Early rounds aren't switched on on this server." } };
+          const rs = await this.earlyRounds.list();
+          const k = (v: number | null) => (v === null ? "?" : `$${Math.round(v).toLocaleString("en-US")}`);
+          return { ok: true, card: { type: "early_rounds" }, result: { summary: rs.length ? rs.map((r) => `${r.name} (${r.source}): ${k(r.committedUsd)} committed of ${k(r.goalUsd)} goal${r.backers ? `, ${r.backers} backers` : ""}${r.endsAt ? `, closes ${r.endsAt}` : ""}. ${r.url}`).join("\n") : "No raises are open right now.", risks: "New crypto projects, not company shares; many launchpad tokens end below their sale price; users join on the launchpad's page." } };
         }
         case "list_private_markets": {
           if (!this.privateMarkets) return { ok: false, result: { error: "Pre-IPO markets aren't switched on on this server." } };
