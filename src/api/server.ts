@@ -17,6 +17,8 @@ import { onrampFromEnv } from "../live/onramp.js";
 import { PrivateMarkets, type JupToken } from "../live/private.js";
 import { EarlyRounds } from "../live/early.js";
 import { LivePerps, jupiterPerpsApi, maxLeverageFromEnv } from "../live/perps.js";
+import { LiveStockPerps, stockModeFromEnv } from "../live/stockperps.js";
+import { riseVenue } from "../live/phoenix.js";
 import { LivePilot, pilotConfigFromEnv, type TokenInfo } from "../live/pilot.js";
 import { JupiterSwap, SolanaRpc } from "../live/chain.js";
 import { SpreadScanner, type StockPair } from "../live/spreads.js";
@@ -277,6 +279,24 @@ export async function buildServer(opts: ServerOptions = {}) {
       })
     : undefined;
   if (livePerps) orch.tools.perps = { live: livePerps, secured: (uid) => auth.hasPasskey(uid) };
+  // Leverage on stocks with real money: Phoenix perpetuals, from the same wallet.
+  const adminHandles = () => (process.env.OUTCRY_ADMINS ?? "").split(/[\s,]+/).map((h) => h.replace(/^@/, "").toLowerCase()).filter(Boolean);
+  const stockRpc = new SolanaRpc(rpcUrl ?? "https://api.mainnet-beta.solana.com");
+  const stockPerps = livePilot && turnkey && stockModeFromEnv(process.env) !== "off"
+    ? new LiveStockPerps({
+        venue: riseVenue({ rpc: stockRpc, rpcUrl, apiUrl: process.env.PHOENIX_API_URL?.trim() || undefined }),
+        rpc: stockRpc,
+        pilot: livePilot,
+        wallets: turnkey,
+        audit: app.audit,
+        trades: app.growth.perpTrades,
+        mode: () => stockModeFromEnv(process.env),
+        isAdmin: (uid) => { const h = app.users.get(uid).handle; return !!h && adminHandles().includes(h.toLowerCase()); },
+        notify: (uid, text) => void telegram?.notify(uid, text),
+        onVolume: (uid, usd) => app.growth.recordTrade(uid, usd, 0),
+      })
+    : undefined;
+  if (stockPerps) orch.tools.stockPerps = { live: stockPerps, secured: (uid) => auth.hasPasskey(uid) };
   if (livePilot) {
     orch.tools.live = { pilot: livePilot, secured: (uid) => auth.hasPasskey(uid) };
     orch.tools.privateMarkets = privateMarkets;
@@ -313,6 +333,7 @@ export async function buildServer(opts: ServerOptions = {}) {
     privateMarkets,
     earlyRounds,
     perps: livePerps,
+    stockPerps,
     onramp: onrampFromEnv(process.env),
     launcher,
     telegram,
@@ -324,7 +345,7 @@ export async function buildServer(opts: ServerOptions = {}) {
       liveTrading: liveStatus,
       privateMarkets: privateMarkets.status(),
       earlyRounds: earlyRounds.status(),
-      leverage: { real: !!livePerps, maxLeverage: maxLeverageFromEnv(process.env), venue: "Jupiter Perps (SOL, BTC, ETH)" },
+      leverage: { real: !!livePerps, maxLeverage: maxLeverageFromEnv(process.env), venue: "Jupiter Perps (SOL, BTC, ETH)", stocks: stockPerps ? { venue: "Phoenix", mode: stockModeFromEnv(process.env), lastError: stockPerps.lastError ?? null } : "off" },
       cardDeposits: onrampFromEnv(process.env)?.status() ?? "off (set MOONPAY_API_KEY and MOONPAY_SECRET_KEY)",
       realLaunches: { configured: !!launcher, pinata: pinataStatus, jito: process.env.JITO_BUNDLE_URL ? "custom" : "default block engine" },
       telegram: telegram ? telegram.status() : "off (set TELEGRAM_BOT_TOKEN and TELEGRAM_BOT_USERNAME)",

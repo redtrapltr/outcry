@@ -137,6 +137,20 @@ export class ToolExecutor {
   /** Leverage: paper always; real money through Jupiter Perps when configured. */
   paperPerps?: import("../live/perps.js").PaperPerps;
   perps?: { live: import("../live/perps.js").LivePerps; secured: (userId: string) => boolean };
+  /** Real-money stock leverage (Phoenix). */
+  stockPerps?: { live: import("../live/stockperps.js").LiveStockPerps; secured: (userId: string) => boolean };
+  /** "Not enough USDC" for stock leverage: offer SOL -> USDC in one tap when the wallet has the SOL, otherwise Add money. */
+  private async usdcFix(userId: string, e: unknown) {
+    const err = e as Error & { code?: string; shortfallUsd?: number; solSpareUsd?: number };
+    if (err.code !== "need_usdc") return this.short(e);
+    if (this.live && (err.solSpareUsd ?? 0) >= (err.shortfallUsd ?? Infinity)) {
+      try {
+        const q = await this.live.pilot.quote(userId, this.live.secured(userId), { side: "buy", token: "USDC", usd: Math.ceil(((err.shortfallUsd ?? 0) * 1.03 + 0.5) * 100) / 100 });
+        return { type: "live_order" as const, quote: q as unknown as Record<string, unknown> };
+      } catch { /* fall back to Add money */ }
+    }
+    return this.short(e);
+  }
   maxLeverage = 250;
   isStock: (ticker: string) => boolean = () => false;
   /** "Not enough money" errors come with an Add money button, prefilled with what's missing. */
@@ -307,6 +321,21 @@ export class ToolExecutor {
         }
         case "open_leverage_position": {
           const real = !!i.real;
+          if (real && !perpAsset(i.asset) && this.stockPerps) {
+            const side = String(i.side).toLowerCase() === "short" ? "short" : "long";
+            const ticker = paperAsset(i.asset, this.isStock) ?? String(i.asset ?? "").trim().toUpperCase().replace(/^\$/, "").replace(/(X|ON)$/, "");
+            const collateralUsd = Number(i.collateral_usd), leverage = Number(i.leverage ?? 2);
+            if (!(collateralUsd > 0)) return { ok: false, validationError: true, result: { error: "How many dollars do you want to put in (the collateral)?" } };
+            try {
+              const sp = this.stockPerps.live;
+              const o = await sp.quoteOpen(userId, this.stockPerps.secured(userId), { asset: ticker, side, collateralUsd, leverage, ...(i.take_profit ? { tp: Number(i.take_profit) } : {}), ...(i.stop_loss ? { sl: Number(i.stop_loss) } : {}) });
+              const order = { ...o, needsAck: !app.users.get(userId).leverageAck, allowedLeverage: (await sp.market(o.asset)).maxLeverage };
+              return { ok: true, result: { summary: `Real stock leverage ready on Phoenix: ${side.toUpperCase()} ${o.asset} ${leverage}x, position $${o.sizeUsd.toFixed(2)} with $${collateralUsd} of USDC, expected fill about $${o.entryPriceUsd?.toFixed(2)}, liquidation around $${o.liquidationPriceUsd?.toFixed(2)}. ${o.steps.length > 1 ? `It takes ${o.steps.length} quick steps (${o.steps.map((s) => s.label.toLowerCase()).join(", ")}). ` : ""}Sign with your passkey within 60 seconds.`, risks: `Moves are multiplied ${leverage}x: a ${(90 / leverage).toFixed(1)}% move against you can wipe out the $${collateralUsd}. Stock markets have trading hours: outside them prices can jump at the open.` }, card: { type: "perp_order", order: order as unknown as Record<string, unknown> } };
+            } catch (e) {
+              const fix = await this.usdcFix(userId, e);
+              return { ok: false, result: { error: (e as Error).message }, ...(fix ? { card: fix } : {}) };
+            }
+          }
           const asset = real ? perpAsset(i.asset) : paperAsset(i.asset, this.isStock);
           if (!asset) {
             const stock = paperAsset(i.asset, this.isStock);
@@ -347,6 +376,14 @@ export class ToolExecutor {
           const asset = i.asset ? (i.real ? perpAsset(i.asset) : paperAsset(i.asset, this.isStock)) : undefined;
           const side = i.side === "long" || i.side === "short" ? (i.side as PerpSide) : undefined;
           const pct = Math.min(100, Math.max(1, Number(i.pct ?? 100)));
+          if (i.real && this.stockPerps && ((i.asset && !perpAsset(i.asset)) || (!i.asset && !(await this.perps?.live.positions(userId).catch(() => []))?.length))) {
+            try {
+              const o = await this.stockPerps.live.quoteClose(userId, this.stockPerps.secured(userId), { asset: i.asset ? paperAsset(i.asset, this.isStock) ?? String(i.asset).toUpperCase() : undefined, side, pct });
+              return { ok: true, result: { summary: `Close ready: ${o.pct}% of your ${o.asset} ${o.side}, PnL after fees about ${(o.pnlUsd ?? 0) >= 0 ? "+" : "−"}$${Math.abs(o.pnlUsd ?? 0).toFixed(2)}, then about $${(o.receiveUsd ?? 0).toFixed(2)} USDC goes back to your wallet. Sign with your passkey.` }, card: { type: "perp_order", order: o as unknown as Record<string, unknown> } };
+            } catch (e) {
+              return { ok: false, result: { error: (e as Error).message } };
+            }
+          }
           if (i.real) {
             if (!this.perps) return { ok: false, result: { error: "Real-money leverage isn't switched on on this server." } };
             try {
@@ -369,6 +406,7 @@ export class ToolExecutor {
           if (real) {
             if (!this.perps) return { ok: false, result: { error: "Real-money leverage isn't switched on on this server." } };
             try { list = await this.perps.live.positions(userId); } catch (e) { return { ok: false, result: { error: (e as Error).message } }; }
+            if (this.stockPerps) list = [...list, ...(await this.stockPerps.live.positions(userId).catch(() => []))];
           } else list = this.paperPerps?.view(userId) ?? [];
           return { ok: true, card: { type: "perp_positions", real }, result: { summary: list.length ? list.map(line).join("\n") : `No open ${real ? "real" : "paper"} leverage positions.` } };
         }

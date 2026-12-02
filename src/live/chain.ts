@@ -168,6 +168,14 @@ export class SolanaRpc {
     return r.value?.owner ?? null;
   }
 
+  /** Dry-run a transaction (no signatures needed): undefined if it would succeed, otherwise why not. */
+  async simulate(base64Tx: string): Promise<string | undefined> {
+    const r = await this.call<{ value: { err: unknown; logs?: string[] | null } }>("simulateTransaction", [base64Tx, { encoding: "base64", sigVerify: false, replaceRecentBlockhash: true, commitment: "confirmed" }]);
+    if (!r.value.err) return undefined;
+    const hint = (r.value.logs ?? []).filter((l) => /error|failed|insufficient|custom program/i.test(l)).slice(-2).join(" · ");
+    return `${JSON.stringify(r.value.err).slice(0, 120)}${hint ? ` (${hint.slice(0, 240)})` : ""}`;
+  }
+
   async send(base64Tx: string): Promise<string> {
     return this.call<string>("sendTransaction", [base64Tx, { encoding: "base64", preflightCommitment: "confirmed", maxRetries: 5 }]);
   }

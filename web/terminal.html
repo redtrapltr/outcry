@@ -198,6 +198,9 @@ button,input{font:inherit;color:inherit}
 .lev-x.hot{border-color:#e0414f;color:#c62f3c}.lev-x.hot[aria-pressed="true"]{background:#e0414f;color:#fff;border-color:#e0414f}
 .lev-degen{font-size:12px;line-height:1.45;color:#fff;background:#c62f3c;border-radius:8px;padding:8px 10px;font-weight:600}
 .lev-note{font-size:11px;color:#6b6457}
+.lev-steps{margin:0;padding-left:20px;font:12px/1.6 var(--sans);color:#4a443a}
+.lev-steps li.done{color:#0d8a58}.lev-steps li.done::marker{content:"✓ "}
+.lev-steps li.failed{color:#c62f3c}.lev-steps li.skipped{color:#9a927f;text-decoration:line-through}
 .lev-x:focus-visible{outline:2px solid var(--voice);outline-offset:2px}
 .lev-pos{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)}
 .lev-pos:last-child{border-bottom:0}
@@ -1715,6 +1718,7 @@ const SUGS_BY = {
     ['launch', 'What pre-IPO companies can I buy?'],
     ['stocks', 'Buy $10 of tokenized Microsoft'],
     ['swaps', 'Long SOL 2x with $10'],
+    ['stocks', 'Long Tesla 3x with $20'],
     ['swaps', "What's in my real wallet?"],
     ['swaps', 'Add money to my wallet'],
     ['research', 'Show me the newest tokens'],
@@ -2463,15 +2467,19 @@ function paperPerpCloseCard(p, pct) {
 function perpTicket(o, { onDone } = {}) {
   const el = document.createElement('div'); el.className = 'live-tk';
   const open = o.kind === 'open';
+  const signLabel = o.kind === 'withdraw' ? 'Sign with passkey & move' : `Sign with passkey & ${open ? 'open' : 'close'}`;
   const liqMove = open && o.entryPriceUsd && o.liquidationPriceUsd ? levMove(o.side, o.entryPriceUsd, o.liquidationPriceUsd) : '';
-  el.innerHTML = `<div class="ticket">${levHead(true, open ? 'REAL MONEY · LEVERAGE' : 'REAL MONEY · CLOSE')}
-    <div class="lev-body"><div class="lev-top"><span class="lev-side ${o.side}">${o.side.toUpperCase()}</span><b>${esc(o.asset)} ${Number(o.leverage).toFixed(1)}x</b><span class="meta">Jupiter Perps</span></div>
+  const phx = o.venue === 'phoenix', wd = o.kind === 'withdraw';
+  const stepsHtml = phx && o.steps?.length > 1 ? `<ol class="lev-steps">${o.steps.map(st => `<li data-st="${st.kind}" class="${st.status}">${esc(st.label)}</li>`).join('')}</ol>` : '';
+  el.innerHTML = `<div class="ticket">${levHead(true, wd ? 'REAL MONEY · MOVE TO WALLET' : open ? (phx ? 'REAL MONEY · STOCK LEVERAGE' : 'REAL MONEY · LEVERAGE') : 'REAL MONEY · CLOSE')}
+    <div class="lev-body">${wd ? `<div class="lev-top"><b>Phoenix balance → your wallet</b></div>${levGrid([['Moving back', usd(o.receiveUsd) + ' USDC']])}` : `<div class="lev-top"><span class="lev-side ${o.side}">${o.side.toUpperCase()}</span><b>${esc(o.asset)} ${Number(o.leverage).toFixed(1)}x</b><span class="meta">${phx ? esc(o.name || '') + ' · Phoenix' : 'Jupiter Perps'}</span></div>`}
     ${open && o.allowedLeverage ? `<div class="lev-xs" role="group" aria-label="Leverage">${levLevels(o.leverage, o.allowedLeverage)}</div>` : ''}
-    ${open ? levGrid([['Position', usd(o.sizeUsd)], ['You put in', `${usd(o.collateralUsd)}${o.payAsset === 'SOL' ? ` <small>(${fmt(o.payAmount, 4)} SOL)</small>` : ' USDC'}`], ['Entry ≈', levPx(o.entryPriceUsd)], ['Liquidation', levPx(o.liquidationPriceUsd), 'down'], ['Fees', usd(o.feeUsd)], o.tp ? ['Take profit', levPx(o.tp), 'up'] : null, o.sl ? ['Stop loss', levPx(o.sl), 'down'] : null])
+    ${wd ? '' : open ? levGrid([['Position', usd(o.sizeUsd)], ['You put in', `${usd(o.collateralUsd)}${o.payAsset === 'SOL' ? ` <small>(${fmt(o.payAmount, 4)} SOL)</small>` : ' USDC'}`], [phx ? 'Expected fill ≈' : 'Entry ≈', levPx(o.entryPriceUsd)], [phx ? 'Liquidation ≈' : 'Liquidation', levPx(o.liquidationPriceUsd), 'down'], ['Fees', usd(o.feeUsd)], o.tp ? ['Take profit', levPx(o.tp), 'up'] : null, o.sl ? ['Stop loss', levPx(o.sl), 'down'] : null])
       : levGrid([['Closing', `${o.pct}% · ${usd(o.sizeUsd)}`], ['PnL after fees', (o.pnlUsd >= 0 ? '+' : '') + usd(o.pnlUsd), o.pnlUsd >= 0 ? 'up' : 'down'], ['You get back ≈', usd(o.receiveUsd) + ' USDC'], ['Fees', usd(o.feeUsd)]])}
-    ${open ? `<div class="lev-warn">${esc(o.asset)} ${liqMove} to ${levPx(o.liquidationPriceUsd)} wipes out your ${usd(o.collateralUsd)}. Jupiter doesn't warn you first.</div>${levDanger(o.leverage, Math.abs(o.liquidationPriceUsd - o.entryPriceUsd) / o.entryPriceUsd * 100)}` : ''}
+    ${stepsHtml}${phx && open ? `<div class="meta lev-note">Paid in USDC from your wallet. Stocks have market hours: outside them the price can jump at the open.</div>` : ''}
+    ${open && !wd ? `<div class="lev-warn">${esc(o.asset)} ${liqMove} to ${levPx(o.liquidationPriceUsd)} wipes out your ${usd(o.collateralUsd)}. ${phx ? 'Phoenix' : 'Jupiter'} doesn't warn you first.</div>${levDanger(o.leverage, Math.abs(o.liquidationPriceUsd - o.entryPriceUsd) / o.entryPriceUsd * 100)}` : ''}
     ${open && o.needsAck ? `<label class="lev-ack"><input type="checkbox" data-ack> I understand leverage multiplies losses and I can lose everything I put in.</label>` : ''}</div></div>
-    <div class="live-acts"><button class="btn btn-primary" type="button" data-sign>Sign with passkey & ${open ? 'open' : 'close'}</button><button class="btn" type="button" data-cancel>Cancel</button></div><div class="live-res meta"></div>`;
+    <div class="live-acts"><button class="btn btn-primary" type="button" data-sign>${wd ? 'Sign with passkey & move' : `Sign with passkey & ${open ? 'open' : 'close'}`}</button><button class="btn" type="button" data-cancel>Cancel</button></div><div class="live-res meta"></div>`;
   const ttl = el.querySelector('.lw-ttl'), sg = el.querySelector('[data-sign]'), res = el.querySelector('.live-res'), ack = el.querySelector('[data-ack]');
   let done = false;
   if (ack) { sg.disabled = true; ack.onchange = () => { sg.disabled = !ack.checked; }; }
@@ -2489,8 +2497,46 @@ function perpTicket(o, { onDone } = {}) {
     } catch (err) { if (!fundIfShort(err)) toast(err.message); b.disabled = false; }
   });
   el.querySelector('[data-cancel]').onclick = () => { done = true; el.querySelector('.live-acts').remove(); ttl.textContent = 'cancelled'; };
+  const markSteps = (t) => (t?.steps || []).forEach(st => { const li = el.querySelector(`[data-st="${st.kind}"]`); if (li) li.className = st.status; });
+  const stockRun = async () => {
+    const url = `/api/perps/order/${o.id}/step`;
+    let r;
+    if (o.selfCustody) {
+      r = await api(url, { method: 'POST', body: { ack: !!ack?.checked } });
+      while (r && r.done === false && r.needStamp) {
+        markSteps(r.ticket);
+        sg.textContent = `Step ${r.step} of ${r.steps}: confirm with your wallet passkey…`;
+        const stamp = await tkStamp(r.needStamp.body, r.needStamp.credentialId);
+        sg.textContent = `Step ${r.step} of ${r.steps}: sending…`;
+        r = await api(url, { method: 'POST', body: { stamp } });
+      }
+    } else {
+      const opts = await api(`/api/perps/order/${o.id}/challenge`, { method: 'POST' });
+      const { startAuthentication } = await webauthn();
+      const passkeyResponse = await startAuthentication({ optionsJSON: opts });
+      sg.textContent = o.steps?.length > 1 ? `Sending ${o.steps.length} steps to Solana…` : 'Sending to Solana…';
+      r = await api(url, { method: 'POST', body: { passkeyResponse, ack: !!ack?.checked } });
+    }
+    markSteps(r.ticket);
+    return { status: r.status, error: r.error, note: r.note, signature: r.ticket?.steps?.slice().reverse().find(x => x.signature)?.signature };
+  };
   sg.onclick = async () => {
     sg.disabled = true; sg.textContent = 'Waiting for your passkey…';
+    if (phx) {
+      try {
+        const r = await stockRun();
+        done = true; el.querySelector('.live-acts').remove();
+        if (r.status === 'sent') {
+          ttl.textContent = 'done';
+          res.innerHTML = `<span class="up">✓ ${wd ? 'Moved back to your wallet' : open ? 'Order placed on Phoenix' : 'Closed, USDC on its way back to your wallet'}</span>${r.signature ? ` · <a href="https://solscan.io/tx/${esc(r.signature)}" target="_blank" rel="noopener">view tx ↗</a>` : ''}${r.note ? `<div>${esc(r.note)}</div>` : ''}`;
+          try { if (!wd) pitSound(o.side === 'long'); } catch {}
+          feed(wd ? `Moved ${usd(o.receiveUsd)} back to the wallet` : `REAL ${open ? 'opened' : 'closed'} ${o.asset} ${o.side} ${Number(o.leverage).toFixed(1)}x`);
+        } else { ttl.textContent = 'stopped'; res.innerHTML = `<span class="down">Stopped:</span> ${esc(r.error || 'unknown')}${r.note ? `<div>${esc(r.note)}</div>` : ''}`; }
+        setTimeout(() => { realCache.at = 0; refresh(); }, 4000);
+        onDone?.(r);
+      } catch (err) { if (!fundIfShort(err)) toast(err.message); sg.disabled = !!ack && !ack.checked; sg.textContent = signLabel; }
+      return;
+    }
     try {
       const body = { ack: !!ack?.checked };
       if (o.turnkey) body.stamp = await tkStamp(o.turnkey.body, o.turnkey.credentialId);
@@ -2535,13 +2581,18 @@ async function levClose(id, real, host) {
   } catch (err) { if (!fundIfShort(err)) toast(err.message); }
 }
 document.addEventListener('click', e => { const b = e.target.closest('[data-levclose]'); if (b) levClose(b.dataset.levclose, b.dataset.real === '1'); });
+document.addEventListener('click', async e => {
+  if (!e.target.closest('[data-phxout]')) return;
+  try { const o = await api('/api/perps/stock/withdraw', { method: 'POST' }); const { body } = sheet('Move to wallet'); body.appendChild(perpTicket(o)); } catch (err) { toast(err.message); }
+});
 async function drawLev() {
   if (!$('levSec')) return;
   const real = screen === 'real';
   let d; try { d = await levData(); } catch { return; }
   const list = real ? (d.real?.positions || []) : d.paper.positions;
-  $('levSec').hidden = !list.length;
-  $('levPos').innerHTML = levRows(list, real);
+  const free = real ? (d.real?.stock?.freeUsd || 0) : 0;
+  $('levSec').hidden = !list.length && free < 0.5;
+  $('levPos').innerHTML = levRows(list, real) + (free >= 0.5 ? `<div class="lev-pos"><div class="lev-pl"><span class="lev-side long" style="background:#3b4bd8">$</span><div><b>${usd(free)} in Phoenix</b><small>USDC not in a position</small></div></div><div class="lev-pr"><button type="button" class="btn btn-sm" data-phxout>Move to wallet</button></div></div>` : '');
 }
 async function perpPositionsCard(real) {
   const el = document.createElement('div'); el.className = 'lev-card';

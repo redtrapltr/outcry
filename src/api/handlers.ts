@@ -57,6 +57,8 @@ export interface HandlerOptions {
   earlyRounds?: import("../live/early.js").EarlyRounds;
   /** Leverage with real money (Jupiter Perps), when live trading is configured. */
   perps?: LivePerps;
+  /** Real-money stock leverage (Phoenix), when live trading is configured. */
+  stockPerps?: import("../live/stockperps.js").LiveStockPerps;
   /** Card on-ramp (MoonPay) into the user's real wallet. */
   onramp?: import("../live/onramp.js").MoonPayOnramp;
   /** Real pump.fun launches (PumpPortal + Jito), when live trading is configured. */
@@ -409,7 +411,17 @@ export function createHandlers(app: Outcry, orch: Orchestrator, router: ModelRou
     if (opts.perps) {
       let positions: unknown[] = [], error: string | null = null;
       try { positions = await opts.perps.positions(uid); } catch (e) { error = (e as Error).message; }
-      real = { positions, error, trades: [...(app.growth.perpTrades.get(uid) ?? [])].reverse().slice(0, 20) };
+      let stock: Record<string, unknown> | null = null;
+      const sp = opts.stockPerps;
+      if (sp?.allowed(uid)) {
+        stock = { allowed: true, freeUsd: 0, error: null };
+        try {
+          const [pos, free, mk] = await Promise.all([sp.positions(uid), sp.freeUsd(uid), sp.stockMarkets()]);
+          positions = [...positions, ...pos];
+          Object.assign(stock, { freeUsd: free, markets: mk.map((m) => ({ ticker: m.ticker, name: m.name, maxLeverage: m.maxLeverage, priceUsd: m.priceUsd })) });
+        } catch (e) { stock.error = (e as Error).message; }
+      }
+      real = { positions, error, stock, trades: [...(app.growth.perpTrades.get(uid) ?? [])].reverse().slice(0, 20) };
     }
     return {
       maxLeverage, stockMaxLeverage: Math.min(STOCK_MAX_LEVERAGE, maxLeverage), minCollateralUsd: MIN_COLLATERAL_USD,
@@ -424,14 +436,48 @@ export function createHandlers(app: Outcry, orch: Orchestrator, router: ModelRou
     const b = z.object({ pct: z.number().min(1).max(100).optional() }).parse(body ?? {});
     return paperPerps.closePosition(uid, params.id!, b.pct ?? 100);
   });
-  route("POST", "/api/perps/open", async ({ uid, body }) => ({ ...(await realPerps().quoteOpen(uid, secured(uid), perpOrder.parse(body))), needsAck: !app.users.get(uid).leverageAck, allowedLeverage: maxLeverage }));
+  const stocksReal = () => {
+    if (!opts.stockPerps) throw new HttpError(501, "Real-money leverage on stocks isn't switched on on this server yet. It works with paper money.");
+    return opts.stockPerps;
+  };
+  route("POST", "/api/perps/open", async ({ uid, body }) => {
+    const b = paperOrder.parse(body);
+    const ack = { needsAck: !app.users.get(uid).leverageAck };
+    if (perpAsset(b.asset)) return { ...(await realPerps().quoteOpen(uid, secured(uid), { ...b, asset: perpAsset(b.asset)! })), ...ack, allowedLeverage: maxLeverage };
+    const sp = stocksReal();
+    const q = await sp.quoteOpen(uid, secured(uid), b);
+    return { ...q, ...ack, allowedLeverage: (await sp.market(q.asset)).maxLeverage };
+  });
+  route("POST", "/api/perps/stock/withdraw", ({ uid }) => stocksReal().quoteWithdraw(uid, secured(uid)));
   route("POST", "/api/perps/close", ({ uid, body }) => {
-    const b = z.object({ positionPubkey: z.string().max(64).optional(), asset: z.string().optional(), side: perpSide.optional(), pct: z.number().min(1).max(100).optional() }).parse(body ?? {});
+    const b = z.object({ positionPubkey: z.string().max(96).optional(), asset: z.string().optional(), side: perpSide.optional(), pct: z.number().min(1).max(100).optional() }).parse(body ?? {});
+    if (b.positionPubkey?.startsWith("phx:") || (b.asset && !perpAsset(b.asset))) return stocksReal().quoteClose(uid, secured(uid), { positionPubkey: b.positionPubkey, asset: b.asset ? paperAsset(b.asset, isStock) ?? b.asset : undefined, side: b.side, pct: b.pct });
     return realPerps().quoteClose(uid, secured(uid), { positionPubkey: b.positionPubkey, asset: b.asset ? perpAsset(b.asset) : undefined, side: b.side, pct: b.pct });
   });
   route("POST", "/api/perps/order/:id/challenge", async ({ uid, params, meta }) => {
+    if (params.id!.startsWith("sq_")) {
+      const st = stocksReal().ticketFor(uid, params.id!);
+      return needAuth().approvalOptions(uid, st.id, JSON.stringify({ kind: st.kind, asset: st.asset, side: st.side, sizeUsd: st.sizeUsd }), meta);
+    }
     const t = realPerps().ticketFor(uid, params.id!);
     return needAuth().approvalOptions(uid, t.id, JSON.stringify({ kind: t.kind, asset: t.asset, side: t.side, sizeUsd: t.sizeUsd }), meta);
+  });
+  // Stock leverage runs in steps (account setup, deposit, order / close, move back).
+  route("POST", "/api/perps/order/:id/step", async ({ uid, params, body, meta }) => {
+    const b = z.object({ passkeyResponse: z.unknown(), stamp: z.string().max(10_000).optional(), ack: z.boolean().optional() }).parse(body ?? {});
+    const sp = stocksReal();
+    const t = sp.ticketFor(uid, params.id!);
+    const u = app.users.get(uid);
+    if (t.kind === "open" && !t.started && !u.leverageAck) {
+      if (!b.ack) throw new HttpError(400, "Tick the box to confirm you understand you can lose everything you put in");
+      u.leverageAck = new Date().toISOString();
+      app.audit.append(`user:${uid}`, "perps.ack", {});
+    }
+    if (t.selfCustody) return sp.step(uid, secured(uid), t.id, { stamp: b.stamp });
+    if (t.started || t.done) return sp.step(uid, secured(uid), t.id, { approval: `webauthn:${t.id}` });
+    if (!b.passkeyResponse) throw new HttpError(401, "Confirm with your passkey to sign");
+    await needAuth().verifyApproval(uid, t.id, b.passkeyResponse, meta);
+    return sp.step(uid, secured(uid), t.id, { approval: `webauthn:${t.id}` });
   });
   route("POST", "/api/perps/order/:id/execute", async ({ uid, params, body, meta }) => {
     const b = z.object({ passkeyResponse: z.unknown(), stamp: z.string().max(10_000).optional(), ack: z.boolean().optional() }).parse(body ?? {});
