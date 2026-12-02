@@ -311,7 +311,10 @@ export class ToolExecutor {
         case "propose_real_order": {
           if (!this.live) return { ok: false, result: { error: "Real-money trading isn't set up on this server. I can place it as a paper order instead." } };
           const side = String(i.side) === "sell" ? "sell" : "buy";
-          const token = String(i.token ?? "").trim();
+          let token = String(i.token ?? "").trim();
+          // A pre-IPO company named in the message ("buy $20 of Neuralink") wins over a guessed token.
+          const named = this.privateMarkets?.findInText(ctx.userText ?? "");
+          if (named && (!token || !this.privateMarkets!.mintFor(token))) token = named;
           if (!token) return { ok: false, validationError: true, result: { error: "Which token? Give a mint address, USDC, or a stock ticker like MSFT." } };
           try {
             const payWith = i.pay_with === "USDC" || i.pay_with === "SOL" ? (i.pay_with as "SOL" | "USDC") : undefined;

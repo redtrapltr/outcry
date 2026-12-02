@@ -33,6 +33,17 @@ export const PRIVATE_COMPANIES: PrivateCompany[] = [
   { id: "kalshi", name: "Kalshi", kind: "pre-ipo", aliases: ["kalshi"], search: "Kalshi PreStocks", blurb: "Regulated prediction markets. Still private." },
   { id: "polymarket", name: "Polymarket", kind: "pre-ipo", aliases: ["polymarket"], search: "Polymarket PreStocks", blurb: "Prediction markets. Still private." },
   { id: "stripe", name: "Stripe", kind: "pre-ipo", aliases: ["stripe"], search: "Stripe PreStocks", blurb: "Online payments. Still private." },
+  { id: "neuralink", name: "Neuralink", kind: "pre-ipo", aliases: ["neuralink"], search: "Neuralink PreStocks", blurb: "Brain-computer interfaces. Still private." },
+  { id: "figure", name: "Figure AI", kind: "pre-ipo", aliases: ["figure", "figure ai"], search: "Figure AI PreStocks", blurb: "Humanoid robots. Still private." },
+  { id: "perplexity", name: "Perplexity", kind: "pre-ipo", aliases: ["perplexity", "perplexity ai"], search: "Perplexity PreStocks", blurb: "AI search engine. Still private." },
+  { id: "databricks", name: "Databricks", kind: "pre-ipo", aliases: ["databricks"], search: "Databricks PreStocks", blurb: "Data and AI platform. Still private." },
+  { id: "kraken", name: "Kraken", kind: "pre-ipo", aliases: ["kraken"], search: "Kraken PreStocks", blurb: "Crypto exchange. Still private." },
+  { id: "ssi", name: "Safe Superintelligence", kind: "pre-ipo", aliases: ["ssi", "safe superintelligence"], search: "Safe Superintelligence PreStocks", blurb: "AI lab founded by Ilya Sutskever. Still private." },
+  { id: "groq", name: "Groq", kind: "pre-ipo", aliases: ["groq"], search: "Groq PreStocks", blurb: "AI inference chips. Still private." },
+  { id: "harvey", name: "Harvey", kind: "pre-ipo", aliases: ["harvey", "harvey ai"], search: "Harvey PreStocks", blurb: "AI for lawyers. Still private." },
+  { id: "oura", name: "Oura", kind: "pre-ipo", aliases: ["oura", "oura ring"], search: "Oura PreStocks", blurb: "Smart ring. Still private." },
+  { id: "discord", name: "Discord", kind: "pre-ipo", aliases: ["discord"], search: "Discord PreStocks", blurb: "Chat for communities. Still private." },
+  { id: "epic", name: "Epic Games", kind: "pre-ipo", aliases: ["epic", "epic games", "fortnite"], search: "Epic Games PreStocks", blurb: "Fortnite and Unreal Engine. Still private." },
   { id: "anthropic", name: "Anthropic", kind: "listed", aliases: ["anthropic", "claude"], search: "Anthropic", blurb: "Maker of Claude.", listed: { date: "2026-11-19", venue: "Nasdaq", ticker: "ANT" } },
   { id: "spacex", name: "SpaceX", kind: "listed", aliases: ["spacex", "space x"], search: "SpaceX", blurb: "Rockets and Starlink.", listed: { date: "2026-06-12", venue: "Nasdaq", ticker: "SPCX" } },
 ];
@@ -49,7 +60,18 @@ export interface JupToken {
   mcap?: number;
   holderCount?: number;
   stats24h?: { priceChange?: number };
+  /** Creator / issuer wallet, when Jupiter reports it. */
+  dev?: string;
+  launchpad?: string;
 }
+
+const PRESTOCKS_NAME = /prestocks/i;
+/** "Figure AI tokenized stock (PreStocks)" / "OpenAI PreStocks" -> "Figure AI" / "OpenAI". */
+export const companyFromName = (n: string) => n.replace(/\(?\s*prestocks\s*\)?/i, "").replace(/\btokenized stock\b/i, "").replace(/\s+/g, " ").trim();
+/** Looks like a pump.fun / launchpad meme coin rather than a security token. */
+const isMemeish = (t: JupToken) => /(pump|bonk|moon)$/i.test(t.id) || !!t.launchpad;
+/** Tokenized public-share formats we accept (xStocks, Ondo, Backed, Sunrise/Backpack...). */
+const SHARE_NAME = /\bxstock\b|tokenized (stock|share|equity)|\bondo\b|\bbacked\b|\bsunrise\b|\bbackpack\b/i;
 
 export interface PrivateMarket {
   company: PrivateCompany;
@@ -82,16 +104,24 @@ export interface IpoEvent {
   at: string;
 }
 
-/** Pick the one token we trust for a company, or none. */
-export function pickToken(c: PrivateCompany, list: JupToken[]): JupToken | undefined {
+/**
+ * Pick the one token we trust for a company, or none.
+ * Pre-IPO: named PreStocks, "Pre" mint prefix, never a meme coin, and either verified
+ * on Jupiter or minted by the same issuer as a verified PreStocks token.
+ * Public share: a known tokenized-stock format whose symbol fits the ticker, verified, never a meme coin.
+ */
+export function pickToken(c: PrivateCompany, list: JupToken[], issuers: Set<string> = new Set()): JupToken | undefined {
   const name = c.name.toLowerCase();
   const ok = list.filter((t) => {
-    if (!t.isVerified) return false;
+    if (isMemeish(t)) return false;
     const n = (t.name ?? "").toLowerCase();
     if (!n.includes(name)) return false;
-    if (c.kind === "pre-ipo") return n.includes("prestocks") && t.id.startsWith("Pre");
-    // Listed companies: the tokenized public share, never the old pre-IPO token.
-    return !n.includes("prestocks");
+    if (c.kind === "pre-ipo") return PRESTOCKS_NAME.test(n) && t.id.startsWith("Pre") && (!!t.isVerified || (!!t.dev && issuers.has(t.dev)));
+    if (!t.isVerified || PRESTOCKS_NAME.test(n)) return false;
+    const sym = (t.symbol ?? "").toUpperCase();
+    const tk = c.listed?.ticker?.toUpperCase();
+    const symOk = tk ? [tk, `${tk}X`, `${tk}ON`].includes(sym) : /^[A-Z]{1,6}(X|ON)$/.test(sym);
+    return symOk && (SHARE_NAME.test(n) || !!tk);
   });
   return ok.sort((a, b) => (b.liquidity ?? 0) - (a.liquidity ?? 0))[0];
 }
@@ -110,25 +140,45 @@ export class PrivateMarkets {
   private at = 0;
   private loading?: Promise<void>;
   lastError?: string;
+  issuerCount = 0;
+  catalogSize = 0;
 
-  constructor(private search: TokenSearch, private pinned = parsePinned(), private ttlMs = 30 * 60_000) {}
+  constructor(private search: TokenSearch, private pinned = parsePinned(), private ttlMs = 30 * 60_000, private gapMs = 250) {}
 
   /** Refresh from Jupiter (cached). */
   async refresh(force = false) {
     if (!force && Date.now() - this.at < this.ttlMs && this.markets.size) return;
     this.loading ??= (async () => {
       const next = new Map<string, PrivateMarket>();
-      for (const c of PRIVATE_COMPANIES) {
+      const pause = () => new Promise((r) => setTimeout(r, this.gapMs));
+      // 1) Discover the PreStocks catalog and learn who issues the verified ones.
+      const catalog = await this.search("PreStocks").catch(() => [] as JupToken[]);
+      const issuers = new Set<string>(catalog.filter((t) => t.isVerified && PRESTOCKS_NAME.test(t.name ?? "") && t.id.startsWith("Pre") && t.dev).map((t) => t.dev!));
+      this.issuerCount = issuers.size;
+      this.catalogSize = catalog.length;
+      const known = new Set(PRIVATE_COMPANIES.map((c) => c.name.toLowerCase()));
+      const discovered: PrivateCompany[] = [];
+      for (const t of catalog) {
+        if (!PRESTOCKS_NAME.test(t.name ?? "") || !t.id.startsWith("Pre") || isMemeish(t)) continue;
+        if (!t.isVerified && !(t.dev && issuers.has(t.dev))) continue;
+        const nm = companyFromName(t.name ?? "");
+        if (!nm || known.has(nm.toLowerCase())) continue;
+        known.add(nm.toLowerCase());
+        const id = nm.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+        discovered.push({ id, name: nm, kind: "pre-ipo", aliases: [nm.toLowerCase()], search: nm, blurb: "Private company." });
+      }
+      // 2) One search per company finds both its PreStocks token and any public share.
+      for (const c of [...PRIVATE_COMPANIES, ...discovered]) {
         try {
           const pin = this.pinned.get(c.id);
-          // Pre-IPO token (PreStocks) and public-share token, searched separately.
-          const preC = { ...c, kind: "pre-ipo" as const }, pubC = { ...c, kind: "listed" as const };
-          const preList = await this.search(c.kind === "pre-ipo" ? c.search : `${c.name} PreStocks`);
-          const pubList = await this.search(c.name);
-          let pre = pickToken(preC, preList), pub = pickToken(pubC, pubList);
+          await pause();
+          const list = await this.search(c.name);
+          const all = [...list, ...catalog];
+          let pre = pickToken({ ...c, kind: "pre-ipo" }, all, issuers);
+          let pub = pickToken({ ...c, kind: "listed" }, list, issuers);
           if (pin) {
-            const pinned = [...preList, ...pubList].find((x) => x.id === pin) ?? (await this.search(pin)).find((x) => x.id === pin) ?? { id: pin };
-            if ((pinned.name ?? "").toLowerCase().includes("prestocks") || pin.startsWith("Pre")) pre = pinned; else pub = pinned;
+            const pinned = all.find((x) => x.id === pin) ?? (await this.search(pin)).find((x) => x.id === pin) ?? { id: pin };
+            if (PRESTOCKS_NAME.test(pinned.name ?? "") || pin.startsWith("Pre")) pre = pinned; else pub = pinned;
           }
           const main = pub ?? pre;
           if (!main) continue;
@@ -209,9 +259,16 @@ export class PrivateMarkets {
     const q = text.toLowerCase().replace(/\$/g, "").replace(/\b(pre-?ipo|prestocks?|shares?|stocks?|tokens?|tokenized)\b/g, " ").replace(/\s+/g, " ").trim();
     if (!q) return undefined;
     for (const m of this.markets.values()) {
-      if (m.company.aliases.includes(q) || m.symbol.toLowerCase() === q || m.company.id === q) return m.mint;
+      if (m.company.aliases.includes(q) || m.company.name.toLowerCase() === q || m.symbol.toLowerCase() === q || m.company.id === q) return m.mint;
     }
     return undefined;
+  }
+
+  /** The company a free-text message names ("buy $20 of neuralink pre ipo"), if any. */
+  findInText(text: string): string | undefined {
+    const t = ` ${text.toLowerCase().replace(/[^a-z0-9.\s]/g, " ")} `;
+    const hits = [...this.markets.values()].filter((m) => [...m.company.aliases, m.company.name.toLowerCase()].some((a) => t.includes(` ${a} `)));
+    return hits.length === 1 ? hits[0]!.company.name : undefined;
   }
 
   /** Market for a mint, if it is one of ours. */
@@ -231,6 +288,6 @@ export class PrivateMarkets {
   }
 
   status() {
-    return { companies: this.markets.size, cachedAt: this.at ? new Date(this.at).toISOString() : null, lastError: this.lastError ?? null, mints: Object.fromEntries([...this.markets.values()].map((m) => [m.company.id, { mint: m.mint, pinned: m.pinned }])) };
+    return { companies: this.markets.size, catalogSize: this.catalogSize, trustedIssuers: this.issuerCount, cachedAt: this.at ? new Date(this.at).toISOString() : null, lastError: this.lastError ?? null, mints: Object.fromEntries([...this.markets.values()].map((m) => [m.company.id, { mint: m.mint, pinned: m.pinned }])) };
   }
 }

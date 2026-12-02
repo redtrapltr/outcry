@@ -32,7 +32,7 @@ describe("private markets", () => {
       searches.push(q);
       if (q === REAL) return [{ id: REAL, name: "OpenAI PreStocks", symbol: "OPENAI", usdPrice: 1700, isVerified: true }];
       return [];
-    }, parsePinned("openai=" + REAL));
+    }, parsePinned("openai=" + REAL), 30 * 60_000, 0);
     await pm.refresh(true);
     expect(searches).toContain(REAL);
     for (const t of ["OpenAI", "openai pre-ipo", "$OPENAI", "open ai shares"]) expect(pm.mintFor(t), t).toBe(REAL);
@@ -51,7 +51,7 @@ describe("IPO watch", () => {
       const out: JupToken[] = [{ id: PRE, name: "OpenAI PreStocks", symbol: "OPENAI", isVerified: true, liquidity: 1e6, usdPrice: 1700 }];
       if (listed && !/prestocks/i.test(q)) out.push({ id: PUB, name: "OpenAI tokenized stock", symbol: "OPAIx", isVerified: true, liquidity: 3e6, usdPrice: 120 });
       return out;
-    }, new Map(), 0);
+    }, new Map(), 0, 0);
     const events: string[] = [];
     pm.onEvent = (e) => events.push(`${e.kind}:${e.companyId}`);
     await pm.refresh(true);
@@ -65,5 +65,41 @@ describe("IPO watch", () => {
     expect(pm.conversionFor(PRE)).toMatchObject({ toMint: PUB, toSymbol: "OPAIx" });
     expect(pm.noteFor(PRE)).toMatch(/Pre-IPO token/);
     expect(pm.noteFor(PUB)).toMatch(/Tokenized OpenAI share/);
+  });
+});
+
+describe("catalog and trust", () => {
+  const OPENAI = "PreweJYECqtQwBtpxHL171nL2K6umo692gTm7Q3rpgF";
+  const ISSUER = "PreStocksIssuer1111111111111111111111111111";
+  const catalog: JupToken[] = [
+    { id: OPENAI, name: "OpenAI PreStocks", symbol: "OPENAI", isVerified: true, dev: ISSUER, liquidity: 8e5 },
+    { id: "PreSaron1111111111111111111111111111111111", name: "Saronic PreStocks", symbol: "SARONC", isVerified: false, dev: ISSUER, liquidity: 2e4 },
+    { id: "PreFigure111111111111111111111111111111111", name: "Figure AI tokenized stock (PreStocks)", symbol: "FIGURE", isVerified: false, dev: ISSUER, liquidity: 5e4 },
+    { id: "PreScam11111111111111111111111111111111111", name: "Groq PreStocks", symbol: "GROQ", isVerified: false, dev: "SomeoneElse111111111111111111111111111111111", liquidity: 9e6 },
+  ];
+  const meme: JupToken = { id: "38PgzpJYu2HkiYvV8qePFakB8tuobPdGm2FFEn7Dpump", name: "SpaceX", symbol: "SPACEX", isVerified: true, liquidity: 4e6 };
+  const pm = () => new PrivateMarkets(async (q) => (q === "PreStocks" ? catalog : q === "SpaceX" ? [meme] : catalog.filter((t) => (t.name ?? "").toLowerCase().includes(q.toLowerCase()))), new Map(), 0, 0);
+
+  it("finds companies beyond the built-in list, trusting tokens from the same issuer only", async () => {
+    const m = pm();
+    await m.refresh(true);
+    const names = (await m.list()).map((x) => x.company.name);
+    expect(names).toEqual(expect.arrayContaining(["OpenAI", "Saronic", "Figure AI"]));
+    expect(names).not.toContain("Groq"); // unverified, unknown issuer
+    expect(m.mintFor("saronic")).toBe("PreSaron1111111111111111111111111111111111");
+  });
+
+  it("never lists a meme coin as a company's public shares", async () => {
+    const m = pm();
+    await m.refresh(true);
+    expect(m.get("spacex")).toBeUndefined();
+    expect(pickToken(PRIVATE_COMPANIES.find((c) => c.id === "spacex")!, [meme])).toBeUndefined();
+  });
+
+  it("spots the company in a chat message", async () => {
+    const m = pm();
+    await m.refresh(true);
+    expect(m.findInText("buy $20 of Figure AI pre-ipo")).toBe("Figure AI");
+    expect(m.findInText("buy $5 of SOL")).toBeUndefined();
   });
 });

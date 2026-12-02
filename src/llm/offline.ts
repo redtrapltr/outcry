@@ -188,7 +188,7 @@ export function parseWithdrawal(text: string) {
 /** "add money", "fund my wallet", "buy SOL with my card", "top up", "apple pay". */
 export const ADD_FUNDS = /\b(add|deposit|put in|load)\s+(some\s+)?(money|funds|cash|euros?|dollars?|francs?)\b(?!.*\b(agent|bot|sniper)\b)|\b(fund|top up|top-up|topup|load)\s+(up\s+)?(my\s+)?(real\s+)?(wallet|account)\b|\b(with|by|using)\s+(my\s+|a\s+)?(credit\s+|debit\s+)?(card|apple pay|google pay)\b|\bon-?ramp\b|\bbuy crypto\b/i;
 /** "pre-IPO", "private companies", "before the IPO", "OpenAI shares". */
-export const PRE_IPO = /\bpre-?ipo\b|\bprivate (compan|market|stock)|\bbefore (the |its |their )?ipo\b|\bprestocks?\b|\b(openai|anduril|xai|kalshi|polymarket)\b/i;
+export const PRE_IPO = /\bpre-?ipo\b|\bprivate (compan|market|stock)|\bbefore (the |its |their )?ipo\b|\bprestocks?\b|\b(openai|anduril|xai|kalshi|polymarket|neuralink|figure ai|perplexity|databricks|groq|harvey|oura|saronic|safe superintelligence|epic games)\b/i;
 export const REAL_MONEY = /\b(real|live)\s+(money|sol|wallet|trade|order|buy|sell|swap)\b|\bfor real\b|\bwith real\b/i;
 
 export function parseRealOrder(text: string) {
