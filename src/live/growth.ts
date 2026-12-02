@@ -93,6 +93,10 @@ export class Growth {
   readonly lifetimeRewards = new Map<string, number>();
   /** Cash-out requests for rewards (referrals + fee rebates), paid by an admin to the user's Outcry wallet. */
   readonly rewardClaims = new Map<string, RewardClaim>();
+  /** Leverage: paper positions (open / closed) and real Jupiter Perps orders, per user. */
+  readonly paperPerps = new Map<string, import("./perps.js").PaperPerp[]>();
+  readonly paperPerpsClosed = new Map<string, import("./perps.js").PaperPerpClose[]>();
+  readonly perpTrades = new Map<string, import("./perps.js").PerpTrade[]>();
   /** Early rounds an admin added by hand (id -> round). */
   readonly earlyRounds = new Map<string, import("./early.js").ManualRound>();
   /** IPO watch: recent events per company (newest first, max 10). */

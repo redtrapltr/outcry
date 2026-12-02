@@ -189,6 +189,33 @@ export function parseWithdrawal(text: string) {
 export const ADD_FUNDS = /\b(add|deposit|put in|load)\s+(some\s+)?(money|funds|cash|euros?|dollars?|francs?)\b(?!.*\b(agent|bot|sniper)\b)|\b(fund|top up|top-up|topup|load)\s+(up\s+)?(my\s+)?(real\s+)?(wallet|account)\b|\b(with|by|using)\s+(my\s+|a\s+)?(credit\s+|debit\s+)?(card|apple pay|google pay)\b|\bon-?ramp\b|\bbuy crypto\b/i;
 /** "pre-IPO", "private companies", "before the IPO", "OpenAI shares". */
 export const PRE_IPO = /\bpre-?ipo\b|\bprivate (compan|market|stock)|\bbefore (the |its |their )?ipo\b|\bprestocks?\b|\b(openai|anduril|xai|kalshi|polymarket|neuralink|figure ai|perplexity|databricks|groq|harvey|oura|saronic|safe superintelligence|epic games)\b/i;
+const LEV_ASSET = /\b(sol|solana|btc|bitcoin|eth|ether|ethereum)\b/i;
+const LEV_WORDS = /\b\d+(?:[.,]\d+)?\s*x\b|\bleverage[d]?\b|\bperps?\b|\bfutures?\b|(?<!\b(?:how|as|so|too|in)\s)\b(long|short)\b/i;
+/** "long SOL 5x with $20", "short btc $50 10x tp 60000 sl 70000", "open a 3x eth long for 25 dollars". */
+export function parseLeverage(t: string) {
+  const assetWord = t.match(LEV_ASSET)?.[1]?.toLowerCase() ?? "sol";
+  const asset = assetWord.startsWith("b") ? "BTC" : assetWord.startsWith("e") ? "ETH" : "SOL";
+  const lev = t.match(/(\d+(?:[.,]\d+)?)\s*x\b/i)?.[1] ?? t.match(/leverage\s*(?:of\s*)?(\d+(?:[.,]\d+)?)/i)?.[1];
+  const usd = t.match(/\$\s*(\d+(?:[.,]\d+)?)/)?.[1] ?? t.match(/(\d+(?:[.,]\d+)?)\s*(?:usd|usdc|dollars?|bucks)\b/i)?.[1];
+  const tp = t.match(/\b(?:tp|take[- ]?profit)\s*(?:at|@|=)?\s*\$?(\d+(?:[.,]\d+)?)/i)?.[1];
+  const sl = t.match(/\b(?:sl|stop(?:[- ]?loss)?)\s*(?:at|@|=)?\s*\$?(\d+(?:[.,]\d+)?)/i)?.[1];
+  return {
+    asset,
+    side: /\bshort\b/i.test(t) ? "short" : "long",
+    ...(usd ? { collateral_usd: num(usd, 0) } : {}),
+    leverage: lev ? num(lev, 2) : 2,
+    ...(tp ? { take_profit: num(tp, 0) } : {}),
+    ...(sl ? { stop_loss: num(sl, 0) } : {}),
+  };
+}
+/** Which leverage tool a message asks for, if any. */
+export function leverageIntent(t: string): "open" | "close" | "positions" | undefined {
+  if (/\b(leverage|perp|long|short)s?\s+positions?\b|\bmy\s+(longs|shorts|perps|leverage)\b/i.test(t)) return "positions";
+  if (/\bclose\b/i.test(t) && (/\b(long|short|perps?|leverage)\b/i.test(t) || (LEV_ASSET.test(t) && /\bposition\b/i.test(t)))) return "close";
+  if (LEV_ASSET.test(t) && LEV_WORDS.test(t) && !/\b(what|how|explain|is it)\b.*\?/i.test(t)) return "open";
+  return undefined;
+}
+
 export const REAL_MONEY = /\b(real|live)\s+(money|sol|wallet|trade|order|buy|sell|swap)\b|\bfor real\b|\bwith real\b/i;
 
 export function parseRealOrder(text: string) {
@@ -232,6 +259,19 @@ export class OfflineProvider implements ModelProvider {
     if (/\b(early rounds?|seed (rounds?|sales?|raises?)|ico|launchpad|token sales?|metadao|get in early)\b/i.test(text)) return call("list_early_rounds", {});
     if (PRE_IPO.test(text) && !/\b(buy|sell)\b/i.test(text)) return call("list_private_markets", {});
     if (PRE_IPO.test(text) && /\b(buy|sell)\b/i.test(text)) return call("propose_real_order", parseRealOrder(text));
+    const lev = leverageIntent(text);
+    const levReal = REAL_MONEY.test(text) || realScreen;
+    if (lev === "positions") return call("get_leverage_positions", { real: levReal });
+    if (lev === "close") {
+      const a = text.match(LEV_ASSET)?.[1]?.toLowerCase();
+      const pct = text.match(/(\d{1,3})\s*%/)?.[1] ?? (/\bhalf\b/i.test(text) ? "50" : undefined);
+      return call("close_leverage_position", { ...(a ? { asset: a.startsWith("b") ? "BTC" : a.startsWith("e") ? "ETH" : "SOL" } : {}), ...(/\bshort\b/i.test(text) ? { side: "short" } : /\blong\b/i.test(text) ? { side: "long" } : {}), ...(pct ? { pct: Number(pct) } : {}), real: levReal });
+    }
+    if (lev === "open") {
+      const p = parseLeverage(text);
+      if (!("collateral_usd" in p)) return { content: [{ type: "text", text: `How much do you want to put in? For example: "${p.side} ${p.asset} ${p.leverage}x with $20". You can lose all of it if the price moves ${(100 / p.leverage).toFixed(0)}% against you.` }], stopReason: "end_turn", usage, model: "offline" };
+      return call("open_leverage_position", { ...p, real: levReal });
+    }
     const fa = parseAgentFunding(text);
     if (fa) return call("fund_agent", fa);
     const wd = parseWithdrawal(text);

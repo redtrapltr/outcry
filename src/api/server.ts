@@ -16,6 +16,7 @@ import { turnkeyFromEnv } from "../wallet/turnkey.js";
 import { onrampFromEnv } from "../live/onramp.js";
 import { PrivateMarkets, type JupToken } from "../live/private.js";
 import { EarlyRounds } from "../live/early.js";
+import { LivePerps, jupiterPerpsApi, maxLeverageFromEnv } from "../live/perps.js";
 import { LivePilot, pilotConfigFromEnv, type TokenInfo } from "../live/pilot.js";
 import { JupiterSwap, SolanaRpc } from "../live/chain.js";
 import { SpreadScanner, type StockPair } from "../live/spreads.js";
@@ -260,6 +261,22 @@ export async function buildServer(opts: ServerOptions = {}) {
     setInterval(() => void refresh(), 60_000).unref();
   }
   const auth = new AuthService();
+  // Leverage with real money: Jupiter Perps, signed by the same wallet.
+  const livePerps = livePilot && turnkey && process.env.OUTCRY_PERPS !== "0"
+    ? new LivePerps({
+        api: jupiterPerpsApi(process.env.JUPITER_API_KEY),
+        pilot: livePilot,
+        wallets: turnkey,
+        users: app.users,
+        audit: app.audit,
+        price: (a) => { try { return app.market.priceUsd(a); } catch { return undefined; } },
+        trades: app.growth.perpTrades,
+        maxLeverage: maxLeverageFromEnv(process.env),
+        notify: (uid, text) => void telegram?.notify(uid, text),
+        onVolume: (uid, usd) => app.growth.recordTrade(uid, usd, 0),
+      })
+    : undefined;
+  if (livePerps) orch.tools.perps = { live: livePerps, secured: (uid) => auth.hasPasskey(uid) };
   if (livePilot) {
     orch.tools.live = { pilot: livePilot, secured: (uid) => auth.hasPasskey(uid) };
     orch.tools.privateMarkets = privateMarkets;
@@ -295,6 +312,7 @@ export async function buildServer(opts: ServerOptions = {}) {
     live: livePilot,
     privateMarkets,
     earlyRounds,
+    perps: livePerps,
     onramp: onrampFromEnv(process.env),
     launcher,
     telegram,
@@ -306,6 +324,7 @@ export async function buildServer(opts: ServerOptions = {}) {
       liveTrading: liveStatus,
       privateMarkets: privateMarkets.status(),
       earlyRounds: earlyRounds.status(),
+      leverage: { real: !!livePerps, maxLeverage: maxLeverageFromEnv(process.env), venue: "Jupiter Perps (SOL, BTC, ETH)" },
       cardDeposits: onrampFromEnv(process.env)?.status() ?? "off (set MOONPAY_API_KEY and MOONPAY_SECRET_KEY)",
       realLaunches: { configured: !!launcher, pinata: pinataStatus, jito: process.env.JITO_BUNDLE_URL ? "custom" : "default block engine" },
       telegram: telegram ? telegram.status() : "off (set TELEGRAM_BOT_TOKEN and TELEGRAM_BOT_USERNAME)",
@@ -413,8 +432,11 @@ export async function buildServer(opts: ServerOptions = {}) {
   // With the live pump.fun stream on, no simulated launches are mixed in.
   const simEvery = pump ? 0 : opts.simLaunchEveryMs ?? Number(process.env.OUTCRY_SIM_LAUNCH_MS ?? 20_000);
   const stop = startLoops(app, opts.tickMs ?? 5_000, simEvery);
+  // Paper leverage: take profit, stop loss and liquidations, checked every few seconds.
+  const perpTick = (opts.tickMs ?? 5_000) > 0 ? setInterval(() => { try { api.paperPerps.tick(); } catch (e) { console.error("[outcry] paper perps tick", (e as Error).message); } }, 4_000) : undefined;
   f.addHook("onClose", async () => {
     stop();
+    if (perpTick) clearInterval(perpTick);
     live?.stop();
     pump?.stop();
     holderPoll?.stop();

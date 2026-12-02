@@ -3,6 +3,7 @@
  * normalised here, so a malformed call becomes a readable error for the model
  * (and a retry), never an exception in a money path.
  */
+import { OPEN_FEE, checkOrder, liquidationPrice, perpAsset, type PerpSide } from "../live/perps.js";
 import type { Outcry } from "../app.js";
 import type { Agent, LaunchTicket, OrderTicket, Timeframe } from "../core/types.js";
 import { normalizeSymbol } from "../data/market.js";
@@ -26,7 +27,11 @@ export type Card =
   | { type: "live_withdraw"; withdrawal: Record<string, unknown> }
   | { type: "fund_wallet"; amountUsd?: number }
   | { type: "private_markets" }
-  | { type: "early_rounds" };
+  | { type: "early_rounds" }
+  | { type: "perp_order"; order: Record<string, unknown> }
+  | { type: "paper_perp"; draft: Record<string, unknown> }
+  | { type: "paper_perp_close"; position: Record<string, unknown>; pct: number }
+  | { type: "perp_positions"; real: boolean };
 
 export interface BlueprintNode {
   key: "goal" | "markets" | "signals" | "risk" | "execution";
@@ -128,6 +133,10 @@ export class ToolExecutor {
   live?: { pilot: import("../live/pilot.js").LivePilot; secured: (userId: string) => boolean };
   privateMarkets?: import("../live/private.js").PrivateMarkets;
   earlyRounds?: import("../live/early.js").EarlyRounds;
+  /** Leverage: paper always; real money through Jupiter Perps when configured. */
+  paperPerps?: import("../live/perps.js").PaperPerps;
+  perps?: { live: import("../live/perps.js").LivePerps; secured: (userId: string) => boolean };
+  maxLeverage = 20;
   constructor(private app: Outcry) {}
 
   wrapForModel(name: string, outcome: ToolOutcome): string {
@@ -287,6 +296,67 @@ export class ToolExecutor {
           const amt = Number(i.amount_usd);
           const has = !!this.live.pilot.status(userId, this.live.secured(userId)).wallet;
           return { ok: true, card: { type: "fund_wallet", ...(amt > 0 ? { amountUsd: Math.round(amt) } : {}) }, result: { summary: has ? "Here's how to add money to your real wallet: pay by card, Apple Pay or Google Pay, or send SOL from an exchange. The coins go straight to your own wallet." : "First you'll create your real wallet (one tap), then you can add money by card, Apple Pay or Google Pay, or send SOL from an exchange." } };
+        }
+        case "open_leverage_position": {
+          const asset = perpAsset(i.asset);
+          if (!asset) return { ok: false, validationError: true, result: { error: "Leverage is available on SOL, BTC and ETH." } };
+          const side = String(i.side).toLowerCase() === "short" ? "short" : String(i.side).toLowerCase() === "long" ? "long" : undefined;
+          if (!side) return { ok: false, validationError: true, result: { error: "Long (betting it goes up) or short (betting it goes down)?" } };
+          const collateralUsd = Number(i.collateral_usd), leverage = Number(i.leverage ?? 2);
+          const tp = i.take_profit !== undefined && i.take_profit !== null ? Number(i.take_profit) : undefined;
+          const sl = i.stop_loss !== undefined && i.stop_loss !== null ? Number(i.stop_loss) : undefined;
+          if (!(collateralUsd > 0)) return { ok: false, validationError: true, result: { error: "How many dollars do you want to put in (the collateral)?" } };
+          const req = { asset, side: side as PerpSide, collateralUsd, leverage, ...(tp ? { tp } : {}), ...(sl ? { sl } : {}) };
+          const risk = `Moves are multiplied ${leverage}x: a ${(100 / leverage).toFixed(1)}% move against you wipes out the $${collateralUsd} (liquidation). Fees: 0.06% of the position to open and to close, plus an hourly borrow fee.`;
+          if (i.real) {
+            if (!this.perps) return { ok: false, result: { error: "Real-money leverage isn't switched on on this server yet. I can open it with paper money instead." } };
+            try {
+              const o = { ...(await this.perps.live.quoteOpen(userId, this.perps.secured(userId), req)), needsAck: !app.users.get(userId).leverageAck, allowedLeverage: this.maxLeverage };
+              return { ok: true, result: { summary: `Real leverage order ready: ${side.toUpperCase()} ${asset} ${o.leverage.toFixed(1)}x, position $${o.sizeUsd.toFixed(2)} with $${collateralUsd} of collateral paid in ${o.payAsset}, entry about $${o.entryPriceUsd?.toFixed(2)}, liquidation at $${o.liquidationPriceUsd?.toFixed(2)}. Sign with your passkey within 40 seconds.`, risks: risk }, card: { type: "perp_order", order: o as unknown as Record<string, unknown> } };
+            } catch (e) {
+              return { ok: false, result: { error: (e as Error).message } };
+            }
+          }
+          if (!this.paperPerps) return { ok: false, result: { error: "Leverage isn't available here." } };
+          let price: number;
+          try {
+            price = app.market.priceUsd(asset);
+            checkOrder(req, this.maxLeverage, price);
+          } catch (e) {
+            return { ok: false, validationError: true, result: { error: (e as Error).message } };
+          }
+          const sizeUsd = collateralUsd * leverage;
+          const draft = { ...req, priceUsd: price, sizeUsd, feeUsd: sizeUsd * OPEN_FEE, liquidationPriceUsd: liquidationPrice(side as PerpSide, price, collateralUsd, sizeUsd), maxLeverage: this.maxLeverage };
+          return { ok: true, result: { summary: `Paper leverage ticket: ${side.toUpperCase()} ${asset} ${leverage}x, $${collateralUsd} in, position $${sizeUsd.toFixed(2)}, entry about $${price.toFixed(2)}, liquidation about $${draft.liquidationPriceUsd.toFixed(2)}. Tap Open on the card.`, risks: risk }, card: { type: "paper_perp", draft } };
+        }
+        case "close_leverage_position": {
+          const asset = i.asset ? perpAsset(i.asset) : undefined;
+          const side = i.side === "long" || i.side === "short" ? (i.side as PerpSide) : undefined;
+          const pct = Math.min(100, Math.max(1, Number(i.pct ?? 100)));
+          if (i.real) {
+            if (!this.perps) return { ok: false, result: { error: "Real-money leverage isn't switched on on this server." } };
+            try {
+              const o = await this.perps.live.quoteClose(userId, this.perps.secured(userId), { asset, side, pct });
+              return { ok: true, result: { summary: `Close ready: ${o.pct}% of your ${o.asset} ${o.side}, PnL after fees about ${(o.pnlUsd ?? 0) >= 0 ? "+" : "−"}$${Math.abs(o.pnlUsd ?? 0).toFixed(2)}, about $${(o.receiveUsd ?? 0).toFixed(2)} USDC back. Sign with your passkey within 40 seconds.` }, card: { type: "perp_order", order: o as unknown as Record<string, unknown> } };
+            } catch (e) {
+              return { ok: false, result: { error: (e as Error).message } };
+            }
+          }
+          const open = (this.paperPerps?.view(userId) ?? []).filter((p) => (!asset || p.asset === asset) && (!side || p.side === side));
+          if (!open.length) return { ok: false, result: { error: "No open paper leverage position matches that." } };
+          if (open.length > 1) return { ok: false, validationError: true, result: { error: `Which one? Open: ${open.map((p) => `${p.asset} ${p.side} ${p.leverage}x`).join(", ")}` } };
+          const p = open[0]!;
+          return { ok: true, result: { summary: `Close ${pct}% of paper ${p.asset} ${p.side} ${p.leverage}x: PnL now ${p.pnlUsd >= 0 ? "+" : "−"}$${Math.abs(p.pnlUsd).toFixed(2)} after fees. Tap Close on the card.` }, card: { type: "paper_perp_close", position: p as unknown as Record<string, unknown>, pct } };
+        }
+        case "get_leverage_positions": {
+          const real = !!i.real;
+          const line = (p: { asset: string; side: string; leverage: number; sizeUsd: number; entryPriceUsd: number; markPriceUsd: number; liquidationPriceUsd: number; pnlUsd: number }) => `${p.asset} ${p.side} ${p.leverage.toFixed(1)}x, $${p.sizeUsd.toFixed(2)} position, entry $${p.entryPriceUsd.toFixed(2)}, now $${p.markPriceUsd.toFixed(2)}, liquidation $${p.liquidationPriceUsd.toFixed(2)}, PnL ${p.pnlUsd >= 0 ? "+" : "−"}$${Math.abs(p.pnlUsd).toFixed(2)}`;
+          let list: Parameters<typeof line>[0][] = [];
+          if (real) {
+            if (!this.perps) return { ok: false, result: { error: "Real-money leverage isn't switched on on this server." } };
+            try { list = await this.perps.live.positions(userId); } catch (e) { return { ok: false, result: { error: (e as Error).message } }; }
+          } else list = this.paperPerps?.view(userId) ?? [];
+          return { ok: true, card: { type: "perp_positions", real }, result: { summary: list.length ? list.map(line).join("\n") : `No open ${real ? "real" : "paper"} leverage positions.` } };
         }
         case "list_early_rounds": {
           if (!this.earlyRounds) return { ok: false, result: { error: "Early rounds aren't switched on on this server." } };

@@ -159,6 +159,36 @@ export const TOOLS: ToolDef[] = [
     input_schema: { type: "object", properties: { amount_usd: { type: "number" } } },
   },
   {
+    name: "open_leverage_position",
+    kind: "write",
+    description: "Leverage trading (perpetual futures) on SOL, BTC or ETH: long = profit if it goes up, short = profit if it goes down. collateral_usd is what the user puts in; position = collateral x leverage. Creates a ticket the user confirms (paper) or signs with their passkey (real, Jupiter Perps). real=true only on the REAL MONEY screen or when the user says real/live.",
+    input_schema: {
+      type: "object",
+      properties: {
+        asset: { type: "string", enum: ["SOL", "BTC", "ETH"] },
+        side: { type: "string", enum: ["long", "short"] },
+        collateral_usd: { type: "number", description: "Dollars put in (min 10)" },
+        leverage: { type: "number", description: "1.1 to the server max (usually 20). Default 2.", default: 2 },
+        take_profit: { type: "number", description: "Optional price to take profit at" },
+        stop_loss: { type: "number", description: "Optional price to cut the loss at" },
+        real: { type: "boolean", default: false },
+      },
+      required: ["asset", "side", "collateral_usd"],
+    },
+  },
+  {
+    name: "close_leverage_position",
+    kind: "write",
+    description: "Close (all or part of) a leverage position. Paper: the user taps Close. Real: the user signs with their passkey; USDC comes back to the real wallet.",
+    input_schema: { type: "object", properties: { asset: { type: "string", enum: ["SOL", "BTC", "ETH"] }, side: { type: "string", enum: ["long", "short"] }, pct: { type: "number", default: 100 }, real: { type: "boolean", default: false } } },
+  },
+  {
+    name: "get_leverage_positions",
+    kind: "read",
+    description: "Open leverage positions with entry, current price, liquidation price and PnL. real=true for the real wallet.",
+    input_schema: { type: "object", properties: { real: { type: "boolean", default: false } } },
+  },
+  {
     name: "list_early_rounds",
     kind: "read",
     description: "Live early-stage token raises for brand-new projects (MetaDAO launchpad and hand-picked ones): goal, amount committed, backers, time left, link to join. Use for seed rounds, ICOs, launchpads, 'get in early'. These are crypto projects, not company shares; users join on the launchpad's own page.",
@@ -331,4 +361,5 @@ How you work:
 - Real wallet vs paper: get_portfolio is paper money only. When the user mentions a token they launched for real, or asks about their real wallet, call get_real_wallet. If the token they want to sell is in the real wallet (and not in the paper portfolio), selling it is a real order: use propose_real_order (side sell, the token's ticker or mint); the user still signs it.
 - Withdrawals: only to an address the user pasted in the current message; copy it character for character, never complete or correct it. If no address is given, ask for it.
 - Stock spreads: scan_stock_spreads returns executable quotes. A positive swap edge is only capturable by someone who already holds the expensive version (sell it, buy the cheap one: same exposure, plus the edge). For a buyer it's simply a discount. If the edge is negative after fees, say there is no opportunity right now. Never promise profit.
+- Leverage (long/short, "5x", perps, futures): use open_leverage_position on SOL, BTC or ETH; nothing else has leverage. Set real=true on the REAL MONEY screen or when the user says real. Default leverage 2x if none given; never raise it on your own. Always state the liquidation price from the tool and that the whole collateral can be lost. If the user is new to leverage or asks above 10x, suggest trying it with paper money first, once.
 - Not investment advice: when users ask what to buy, give balanced information and let them decide.`;

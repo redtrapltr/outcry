@@ -330,6 +330,8 @@ export interface UserProfile {
   onboardingRewardUsd?: number;
   /** When the user accepted the pre-IPO / private markets risks. */
   privateMarketsAck?: string;
+  /** When the user confirmed they understand leverage risks (first real leverage trade). */
+  leverageAck?: string;
   /** Companies this user watches for IPO news (Pre-IPO). */
   ipoWatch?: string[];
   mainWallet: { solana: string; evm: string };
