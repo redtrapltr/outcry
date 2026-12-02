@@ -215,7 +215,7 @@ export class LiveStockPerps {
       if (usdc + 1e-6 < depositUsd) {
         const solPrice = pf && pf.sol > 0 ? pf.solUsd / pf.sol : 0;
         const solSpareUsd = pf ? Math.max(0, pf.sol - 0.02) * solPrice : 0;
-        throw Object.assign(new Error(`Stock leverage is paid in USDC: you have $${usdc.toFixed(2)} USDC and this needs $${depositUsd.toFixed(2)}.${solSpareUsd >= depositUsd - usdc ? " You can convert some SOL to USDC in one tap below." : " Tap Add money below: card or Apple Pay is the fastest (about 2 minutes)."}`), { shortfallUsd: depositUsd - usdc, code: "need_usdc", solSpareUsd });
+        throw Object.assign(new Error(`Stock leverage is paid in USDC: you have $${usdc.toFixed(2)} USDC and this needs $${depositUsd.toFixed(2)}.${solSpareUsd >= depositUsd - usdc ? " You can convert some SOL to USDC in one tap below." : " Tap Add money below."}`), { shortfallUsd: depositUsd - usdc, code: "need_usdc", solSpareUsd });
       }
     }
     const steps: StockStep[] = [

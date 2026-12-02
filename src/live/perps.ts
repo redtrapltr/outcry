@@ -395,7 +395,7 @@ export class LivePerps {
       payAsset = "SOL"; payAmount = req.collateralUsd / solPrice; raw = String(Math.round(payAmount * 1e9));
     } else {
       const have = Math.max(usdc, solSpare);
-      throw Object.assign(new Error(`Not enough money in your real wallet yet: you have $${have.toFixed(2)} free and this needs $${need.toFixed(2)}. Tap Add money below: card or Apple Pay is the fastest (about 2 minutes), then ask again.`), { shortfallUsd: need - have });
+      throw Object.assign(new Error(`Not enough money in your real wallet yet: you have $${have.toFixed(2)} free and this needs $${need.toFixed(2)}. Tap Add money below, then ask again.`), { shortfallUsd: need - have });
     }
     const tpsl = [
       ...(req.tp !== undefined ? [{ receiveToken: "USDC", triggerPrice: String(Math.round(req.tp * 1e6)), requestType: "tp" }] : []),

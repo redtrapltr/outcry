@@ -456,7 +456,7 @@ export class ToolExecutor {
             };
           } catch (e) {
             const fund = this.short(e);
-            return { ok: false, result: { error: fund ? `${(e as Error).message}. Tap Add money below: card or Apple Pay is the fastest (about 2 minutes).` : (e as Error).message }, ...(fund ? { card: fund } : {}) };
+            return { ok: false, result: { error: fund ? `${(e as Error).message}. Tap Add money below.` : (e as Error).message }, ...(fund ? { card: fund } : {}) };
           }
         }
         case "propose_launch": {
