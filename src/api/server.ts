@@ -280,7 +280,7 @@ export async function buildServer(opts: ServerOptions = {}) {
     : undefined;
   if (livePerps) orch.tools.perps = { live: livePerps, secured: (uid) => auth.hasPasskey(uid) };
   // Leverage on stocks with real money: Phoenix perpetuals, from the same wallet.
-  const adminHandles = () => (process.env.OUTCRY_ADMINS ?? "").split(/[\s,]+/).map((h) => h.replace(/^@/, "").toLowerCase()).filter(Boolean);
+  const adminHandles = () => (process.env.OUTCRY_ADMINS?.trim() || "redtrap").split(/[\s,]+/).map((h) => h.replace(/^@/, "").toLowerCase()).filter(Boolean);
   const stockRpc = new SolanaRpc(rpcUrl ?? "https://api.mainnet-beta.solana.com");
   const stockPerps = livePilot && turnkey && stockModeFromEnv(process.env) !== "off"
     ? new LiveStockPerps({

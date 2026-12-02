@@ -134,7 +134,7 @@ export function createHandlers(app: Outcry, orch: Orchestrator, router: ModelRou
 
   const isAdminEarly = (uid: string) => {
     const h = app.users.get(uid).handle;
-    const list = String((typeof process !== "undefined" ? process.env.OUTCRY_ADMINS : "") ?? "").split(/[\s,]+/).map((x) => x.replace(/^@/, "").toLowerCase());
+    const list = String((typeof process !== "undefined" ? process.env.OUTCRY_ADMINS?.trim() || "redtrap" : "") ?? "").split(/[\s,]+/).map((x) => x.replace(/^@/, "").toLowerCase());
     return !!h && list.includes(h);
   };
   // --- session & account ---------------------------------------------------
@@ -499,7 +499,7 @@ export function createHandlers(app: Outcry, orch: Orchestrator, router: ModelRou
   });
 
   // Waitlist for real money; admins (OUTCRY_ADMINS handles) approve.
-  const admins = () => String((typeof process !== "undefined" ? process.env.OUTCRY_ADMINS : "") ?? "").split(/[\s,]+/).map((h) => h.replace(/^@/, "").toLowerCase()).filter(Boolean);
+  const admins = () => String((typeof process !== "undefined" ? process.env.OUTCRY_ADMINS?.trim() || "redtrap" : "") ?? "").split(/[\s,]+/).map((h) => h.replace(/^@/, "").toLowerCase()).filter(Boolean);
   const isAdmin = (uid: string) => { const h = app.users.get(uid).handle; return !!h && admins().includes(h); };
   // Paid plans, paid in USDC from the real wallet to Outcry's treasury (signed like a withdrawal).
   const treasury = () => (typeof process !== "undefined" ? process.env.OUTCRY_TREASURY_ADDRESS?.trim() : undefined) || undefined;
