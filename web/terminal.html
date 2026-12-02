@@ -195,6 +195,9 @@ button,input{font:inherit;color:inherit}
 .lev-xs{display:flex;gap:4px;flex-wrap:wrap}
 .lev-x{border:1px solid #c9c1ab;background:transparent;color:var(--ink);border-radius:999px;padding:4px 10px;font:600 12px var(--mono);cursor:pointer}
 .lev-x[aria-pressed="true"]{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+.lev-x.hot{border-color:#e0414f;color:#c62f3c}.lev-x.hot[aria-pressed="true"]{background:#e0414f;color:#fff;border-color:#e0414f}
+.lev-degen{font-size:12px;line-height:1.45;color:#fff;background:#c62f3c;border-radius:8px;padding:8px 10px;font-weight:600}
+.lev-note{font-size:11px;color:#6b6457}
 .lev-x:focus-visible{outline:2px solid var(--voice);outline-offset:2px}
 .lev-pos{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)}
 .lev-pos:last-child{border-bottom:0}
@@ -1620,7 +1623,7 @@ async function renderCards(body, cards, instant = false) {
     else if (c.type === 'perp_positions') body.appendChild(await perpPositionsCard(c.real));
     else if (c.type === 'early_rounds') { const d = document.createElement('div'); d.className = 'fund-chat'; d.innerHTML = '<span><b>Early rounds</b><small>Live token sales for brand-new projects</small></span><button type="button" class="btn btn-primary">See live raises</button>'; d.querySelector('button').onclick = () => openPrivate('early'); body.appendChild(d); }
     else if (c.type === 'private_markets') { const d = document.createElement('div'); d.className = 'fund-chat'; d.innerHTML = '<span><b>Pre-IPO markets</b><small>Companies before (and right after) they go public</small></span><button type="button" class="btn btn-primary">Open Pre-IPO</button>'; d.querySelector('button').onclick = () => openPrivate(); body.appendChild(d); }
-    else if (c.type === 'fund_wallet') { const d = document.createElement('div'); d.className = 'fund-chat'; d.innerHTML = '<span><b>Add money to your real wallet</b><small>Card, Apple Pay, Google Pay, or from an exchange</small></span><button type="button" class="btn btn-primary">Add money</button>'; d.querySelector('button').onclick = () => openFund({ amountUsd: c.amountUsd }); body.appendChild(d); }
+    else if (c.type === 'fund_wallet') { const d = document.createElement('div'); d.className = 'fund-chat'; d.innerHTML = `<span><b>${c.amountUsd ? `Add ${usd(c.amountUsd)} to your real wallet` : 'Add money to your real wallet'}</b><small>Fastest: card, Apple Pay or Google Pay, about 2 minutes. Or send from an exchange.</small></span><button type="button" class="btn btn-primary">${c.amountUsd ? `Add ${usd(c.amountUsd)}` : 'Add money'}</button>`; d.querySelector('button').onclick = () => openFund({ amountUsd: c.amountUsd }); body.appendChild(d); }
     else if (c.type === 'launch') body.appendChild(launchCard(c.ticket, c.devSharePct));
     else if (c.type === 'agent') body.appendChild(await agentCard(c, instant));
     else if (c.type === 'strategy') body.appendChild(strategyCard(c));
@@ -1696,6 +1699,8 @@ const SUGS = [
   ['stocks', 'Put 150 USDC into tokenized NVIDIA'],
   ['swaps', 'Long SOL 5x with $100'],
   ['swaps', 'Short BTC 3x with $50, stop loss 5% above'],
+  ['stocks', 'Long NVIDIA 5x with $100'],
+  ['strategies', 'Build me an agent that trades SOL on RSI with 5x leverage, $20 per trade'],
   ['swaps', 'Build me a careful agent that trades SOL with an RSI strategy'],
   ['research', 'Show me the newest tokens'],
   ['memes', 'Why did the sniper agent buy?']
@@ -2002,11 +2007,11 @@ function perfPanel(agentId) {
     const cashTxt = (perf.cash || []).map(c => `${c.asset === 'USDC' ? fmt(c.amount) : amt(c.amount)} ${esc(c.asset)}`).join(' + ') || usd(perf.cashUsd);
     const solNote = perf.fundedIn && perf.fundedIn !== 'USDC' ? ` · value moves with ${esc(perf.fundedIn)}'s price` : '';
     q('.perf-pos').innerHTML = perf.positions.length
-      ? `<span class="eyebrow">Holding ${perf.positions.length} · cash ${cashTxt} (${usd(perf.cashUsd)})</span>` + perf.positions.map(p => `<div><span>$${esc(p.symbol)}</span><span>${usd(p.valueUsd)} <span class="${p.pnlUsd >= 0 ? 'up' : 'down'}">${sgn(p.pnlPct)}${Math.abs(p.pnlPct).toFixed(1)}%</span></span></div>`).join('')
+      ? `<span class="eyebrow">Holding ${perf.positions.length} · cash ${cashTxt} (${usd(perf.cashUsd)})</span>` + perf.positions.map(p => `<div><span>${/ (long|short) /.test(p.symbol) ? esc(p.symbol) + (p.liquidationPriceUsd ? ` <small class="meta">liq ${levPx(p.liquidationPriceUsd)}</small>` : '') : '$' + esc(p.symbol)}</span><span>${usd(p.valueUsd)} <span class="${p.pnlUsd >= 0 ? 'up' : 'down'}">${sgn(p.pnlPct)}${Math.abs(p.pnlPct).toFixed(1)}%</span></span></div>`).join('')
       : `<span class="meta">No open positions · cash ${cashTxt} (${usd(perf.cashUsd)})${solNote}${agent?.state === 'paused' ? ' · paused' : ''}</span>`;
     const tr = (perf.trades || []).slice(-6).reverse();
     q('.perf-trades').innerHTML = tr.length
-      ? `<span class="eyebrow">Recent trades</span>` + tr.map(t => `<div><span>${new Date(t.t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })} · ${t.side === 'buy' ? 'Bought' : 'Sold'} $${esc(t.symbol)}</span><span>${usd(t.usd)}${t.pnlUsd != null ? ` <span class="${t.pnlUsd >= 0 ? 'up' : 'down'}">${sgn(t.pnlUsd)}${usd(Math.abs(t.pnlUsd)).replace('−', '')}</span>` : ''}</span></div>`).join('')
+      ? `<span class="eyebrow">Recent trades</span>` + tr.map(t => `<div><span>${new Date(t.t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })} · ${/ (long|short) /.test(t.symbol) ? `${t.side === 'buy' ? 'Opened' : 'Closed'} ${esc(t.symbol)}` : `${t.side === 'buy' ? 'Bought' : 'Sold'} $${esc(t.symbol)}`}</span><span>${usd(t.usd)}${t.pnlUsd != null ? ` <span class="${t.pnlUsd >= 0 ? 'up' : 'down'}">${sgn(t.pnlUsd)}${usd(Math.abs(t.pnlUsd)).replace('−', '')}</span>` : ''}</span></div>`).join('')
       : '';
     const w = perf.watching || [];
     const need = agent?.spec?.universe?.minHolders;
@@ -2391,10 +2396,20 @@ const LEV_CLOSE = 0.0006, LEV_MAINT = 0.002;
 /** Same formula as the server (paper): price at which the collateral is gone. */
 function levLiq(side, entry, coll, size) { const room = (coll - size * LEV_CLOSE - size * LEV_MAINT) / size; return side === 'long' ? Math.max(0, entry * (1 - room)) : entry * (1 + room); }
 const levPx = n => n >= 1000 ? '$' + fmt(n, 0) : '$' + fmt(n, 2);
-const levMove = (side, entry, liq) => { const m = Math.abs(liq - entry) / entry * 100; return `${side === 'long' ? 'a ' + m.toFixed(1) + '% drop' : 'a ' + m.toFixed(1) + '% rise'}`; };
+const levMove = (side, entry, liq) => { const m = Math.abs(liq - entry) / entry * 100, t = m < 1 ? m.toFixed(2) : m.toFixed(1); return `a ${t}% ${side === 'long' ? 'drop' : 'rise'}`; };
 function levHead(real, label, right) { return `<div class="t-head" style="background:${real ? '#ff5a5a' : 'var(--voice)'};color:${real ? '#1a0f2a' : '#fff'}"><span>${label}</span><span class="lw-ttl">${right || ''}</span></div>`; }
 function levGrid(rows) { return `<div class="lev-grid">${rows.filter(Boolean).map(([k, v, cls]) => `<div><span>${k}</span><b class="${cls || ''}">${v}</b></div>`).join('')}</div>`; }
-function levLevels(cur, max) { return [1.5, 2, 3, 5, 10, 20, 50].filter(x => x <= max).map(x => `<button type="button" class="lev-x" data-lev="${x}" aria-pressed="${x === cur}">${x}x</button>`).join(''); }
+function levLevels(cur, max) { const xs = [2, 3, 5, 10, 20, 50, 100, 250].filter(x => x <= max); if (!xs.includes(cur)) xs.push(cur); return xs.sort((a, b) => a - b).map(x => `<button type="button" class="lev-x${x >= 50 ? ' hot' : ''}" data-lev="${x}" aria-pressed="${x === cur}">${x}x</button>`).join(''); }
+/** Plain warning that gets louder with leverage. */
+function levDanger(lev, move) { return lev >= 50 ? `<div class="lev-degen">${lev}x: a ${move < 1 ? move.toFixed(2) : move.toFixed(1)}% move against you and it's gone. Prices move that much in seconds. Only money you'd be fine losing.</div>` : ''; }
+/** If an error is about money missing from the real wallet, open Add money with the gap prefilled. */
+function fundIfShort(err) {
+  const m = String(err?.message || err || '');
+  if (!/not enough|add money|deposit sol/i.test(m)) return false;
+  const need = Number(m.match(/needs \$([\d,]+(?:\.\d+)?)/)?.[1]?.replace(',', '')) || 20, have = Number(m.match(/have \$([\d,]+(?:\.\d+)?)/)?.[1]?.replace(',', '')) || 0;
+  openFund({ amountUsd: Math.max(20, Math.ceil(((need - have) * 1.05 + 1) / 5) * 5) });
+  return true;
+}
 
 /** Paper leverage ticket: tweak the amount and leverage, see the liquidation price move, open it. */
 function paperPerpCard(d) {
@@ -2406,7 +2421,7 @@ function paperPerpCard(d) {
       <div class="lev-body"><div class="lev-top"><span class="lev-side ${d.side}">${d.side.toUpperCase()}</span><b>${esc(d.asset)}</b><span class="meta">${d.side === 'long' ? 'you win if it goes up' : 'you win if it goes down'}</span></div>
       <div class="lev-ctl"><label>You put in <span class="lev-in">$<input type="number" min="10" step="1" value="${coll}" data-coll aria-label="Collateral in dollars"></span></label><div class="lev-xs" role="group" aria-label="Leverage">${levLevels(lev, d.maxLeverage || 20)}</div></div>
       ${levGrid([['Position', usd(size)], ['Entry ≈', levPx(d.priceUsd)], ['Liquidation', levPx(liq), 'down'], ['Open fee', usd(size * 0.0006)], d.tp ? ['Take profit', levPx(d.tp), 'up'] : null, d.sl ? ['Stop loss', levPx(d.sl), 'down'] : null])}
-      <div class="lev-warn">${esc(d.asset)} ${levMove(d.side, d.priceUsd, liq)} to ${levPx(liq)} wipes out the ${usd(coll)}. Every 1% move is ${lev}% on your money.</div></div></div>
+      <div class="lev-warn">${esc(d.asset)} ${levMove(d.side, d.priceUsd, liq)} to ${levPx(liq)} wipes out the ${usd(coll)}. Every 1% move is ${lev}% on your money.</div>${levDanger(lev, Math.abs(liq - d.priceUsd) / d.priceUsd * 100)}${d.stock ? `<div class="meta lev-note">Stocks with leverage are paper only for now (up to ${d.maxLeverage}x). Real leverage: SOL, BTC, ETH.</div>` : ''}</div></div>
       <div class="live-acts"><button class="btn btn-primary" type="button" data-go>Open paper ${d.side}</button><button class="btn" type="button" data-x>Cancel</button></div><div class="live-res meta"></div>`;
     el.querySelectorAll('[data-lev]').forEach(b => b.onclick = () => { lev = Number(b.dataset.lev); draw(); });
     const ci = el.querySelector('[data-coll]'); ci.onchange = () => { coll = Math.max(10, Number(ci.value) || 10); draw(); };
@@ -2454,7 +2469,7 @@ function perpTicket(o, { onDone } = {}) {
     ${open && o.allowedLeverage ? `<div class="lev-xs" role="group" aria-label="Leverage">${levLevels(o.leverage, o.allowedLeverage)}</div>` : ''}
     ${open ? levGrid([['Position', usd(o.sizeUsd)], ['You put in', `${usd(o.collateralUsd)}${o.payAsset === 'SOL' ? ` <small>(${fmt(o.payAmount, 4)} SOL)</small>` : ' USDC'}`], ['Entry ≈', levPx(o.entryPriceUsd)], ['Liquidation', levPx(o.liquidationPriceUsd), 'down'], ['Fees', usd(o.feeUsd)], o.tp ? ['Take profit', levPx(o.tp), 'up'] : null, o.sl ? ['Stop loss', levPx(o.sl), 'down'] : null])
       : levGrid([['Closing', `${o.pct}% · ${usd(o.sizeUsd)}`], ['PnL after fees', (o.pnlUsd >= 0 ? '+' : '') + usd(o.pnlUsd), o.pnlUsd >= 0 ? 'up' : 'down'], ['You get back ≈', usd(o.receiveUsd) + ' USDC'], ['Fees', usd(o.feeUsd)]])}
-    ${open ? `<div class="lev-warn">${esc(o.asset)} ${liqMove} to ${levPx(o.liquidationPriceUsd)} wipes out your ${usd(o.collateralUsd)}. Jupiter doesn't warn you first.</div>` : ''}
+    ${open ? `<div class="lev-warn">${esc(o.asset)} ${liqMove} to ${levPx(o.liquidationPriceUsd)} wipes out your ${usd(o.collateralUsd)}. Jupiter doesn't warn you first.</div>${levDanger(o.leverage, Math.abs(o.liquidationPriceUsd - o.entryPriceUsd) / o.entryPriceUsd * 100)}` : ''}
     ${open && o.needsAck ? `<label class="lev-ack"><input type="checkbox" data-ack> I understand leverage multiplies losses and I can lose everything I put in.</label>` : ''}</div></div>
     <div class="live-acts"><button class="btn btn-primary" type="button" data-sign>Sign with passkey & ${open ? 'open' : 'close'}</button><button class="btn" type="button" data-cancel>Cancel</button></div><div class="live-res meta"></div>`;
   const ttl = el.querySelector('.lw-ttl'), sg = el.querySelector('[data-sign]'), res = el.querySelector('.live-res'), ack = el.querySelector('[data-ack]');
@@ -2471,7 +2486,7 @@ function perpTicket(o, { onDone } = {}) {
     try {
       const n = await api('/api/perps/open', { method: 'POST', body: { asset: o.asset, side: o.side, collateralUsd: o.collateralUsd, leverage: Number(b.dataset.lev), ...(o.tp ? { tp: o.tp } : {}), ...(o.sl ? { sl: o.sl } : {}) } });
       done = true; el.replaceWith(perpTicket(n, { onDone }));
-    } catch (err) { toast(err.message); b.disabled = false; }
+    } catch (err) { if (!fundIfShort(err)) toast(err.message); b.disabled = false; }
   });
   el.querySelector('[data-cancel]').onclick = () => { done = true; el.querySelector('.live-acts').remove(); ttl.textContent = 'cancelled'; };
   sg.onclick = async () => {
@@ -2517,7 +2532,7 @@ async function levClose(id, real, host) {
     if (!real) { const c = await api(`/api/perps/paper/${id}/close`, { method: 'POST', body: {} }); toast(`Closed: ${c.pnlUsd >= 0 ? '+' : ''}${usd(c.pnlUsd)}`); feed(`Paper ${c.side} ${c.asset} closed ${c.pnlUsd >= 0 ? '+' : ''}${usd(c.pnlUsd)}`); refresh(); return; }
     const o = await api('/api/perps/close', { method: 'POST', body: { positionPubkey: id } });
     const { body } = sheet('Close position'); body.appendChild(perpTicket(o));
-  } catch (err) { toast(err.message); }
+  } catch (err) { if (!fundIfShort(err)) toast(err.message); }
 }
 document.addEventListener('click', e => { const b = e.target.closest('[data-levclose]'); if (b) levClose(b.dataset.levclose, b.dataset.real === '1'); });
 async function drawLev() {

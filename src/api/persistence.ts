@@ -33,7 +33,7 @@ export class Persistence {
     return {
       users: { obj: a.users, fields: ["users", "mainWalletIds", "positions"] },
       desk: { obj: a.desk, fields: ["tickets"] },
-      agents: { obj: a.agents, fields: ["agents", "positions", "seenTokens", "pendingTickets", "paperSince", "limitNotified", "history", "trades", "startUsd"] },
+      agents: { obj: a.agents, fields: ["agents", "positions", "seenTokens", "pendingTickets", "paperSince", "limitNotified", "history", "trades", "startUsd", "perpOpen", "perpClosed"] },
       marketplace: { obj: a.marketplace, fields: ["listings", "subs"] },
       growth: { obj: a.growth, fields: ["volume", "rebates", "referralRewards", "referredBy", "access", "subs", "spreadAlerts", "fuelOrders", "lifetimeRewards", "rewardClaims", "ipoEvents", "earlyRounds", "paperPerps", "paperPerpsClosed", "perpTrades"] },
       registry: { obj: a.registry, fields: ["byMint"] },

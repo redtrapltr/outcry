@@ -161,14 +161,14 @@ export const TOOLS: ToolDef[] = [
   {
     name: "open_leverage_position",
     kind: "write",
-    description: "Leverage trading (perpetual futures) on SOL, BTC or ETH: long = profit if it goes up, short = profit if it goes down. collateral_usd is what the user puts in; position = collateral x leverage. Creates a ticket the user confirms (paper) or signs with their passkey (real, Jupiter Perps). real=true only on the REAL MONEY screen or when the user says real/live.",
+    description: "Leverage trading (perpetual futures): long = profit if it goes up, short = profit if it goes down. Real money: SOL, BTC, ETH up to 250x (Jupiter Perps). Paper: also stocks (NVDA, TSLA, AAPL, SPY... up to 20x). collateral_usd is what the user puts in; position = collateral x leverage. Creates a ticket the user confirms (paper) or signs with their passkey (real). real=true only on the REAL MONEY screen or when the user says real/live.",
     input_schema: {
       type: "object",
       properties: {
-        asset: { type: "string", enum: ["SOL", "BTC", "ETH"] },
+        asset: { type: "string", description: "SOL, BTC, ETH, or a stock ticker (paper)" },
         side: { type: "string", enum: ["long", "short"] },
         collateral_usd: { type: "number", description: "Dollars put in (min 10)" },
-        leverage: { type: "number", description: "1.1 to the server max (usually 20). Default 2.", default: 2 },
+        leverage: { type: "number", description: "1.1x up to 250x (crypto) or 20x (stocks). Default 2.", default: 2 },
         take_profit: { type: "number", description: "Optional price to take profit at" },
         stop_loss: { type: "number", description: "Optional price to cut the loss at" },
         real: { type: "boolean", default: false },
@@ -180,7 +180,7 @@ export const TOOLS: ToolDef[] = [
     name: "close_leverage_position",
     kind: "write",
     description: "Close (all or part of) a leverage position. Paper: the user taps Close. Real: the user signs with their passkey; USDC comes back to the real wallet.",
-    input_schema: { type: "object", properties: { asset: { type: "string", enum: ["SOL", "BTC", "ETH"] }, side: { type: "string", enum: ["long", "short"] }, pct: { type: "number", default: 100 }, real: { type: "boolean", default: false } } },
+    input_schema: { type: "object", properties: { asset: { type: "string" }, side: { type: "string", enum: ["long", "short"] }, pct: { type: "number", default: 100 }, real: { type: "boolean", default: false } } },
   },
   {
     name: "get_leverage_positions",
@@ -265,6 +265,7 @@ export const TOOLS: ToolDef[] = [
         program,
         sizeUsd: { type: "number" },
         exit: { type: "object", properties: { stopLossPct: { type: "number" }, takeProfitPct: { type: "number" }, maxHoldMinutes: { type: "number", description: "Sell after this many minutes whatever the price (\"sell after 10 minutes\" -> 10)" } }, required: ["stopLossPct", "takeProfitPct"] },
+        leverage: { type: "object", description: "Rules agents only: trade with leverage instead of buying the asset (paper money for now). x = 1.1-250 for SOL/BTC/ETH, up to 20 for stocks.", properties: { x: { type: "number" }, side: { type: "string", enum: ["long", "short"] } }, required: ["x", "side"] },
         limits: {
           type: "object",
           properties: { maxPerTradeUsd: { type: "number" }, maxPerDayUsd: { type: "number" }, maxOpenPositions: { type: "number" }, maxDrawdownPct: { type: "number" } },
@@ -361,5 +362,7 @@ How you work:
 - Real wallet vs paper: get_portfolio is paper money only. When the user mentions a token they launched for real, or asks about their real wallet, call get_real_wallet. If the token they want to sell is in the real wallet (and not in the paper portfolio), selling it is a real order: use propose_real_order (side sell, the token's ticker or mint); the user still signs it.
 - Withdrawals: only to an address the user pasted in the current message; copy it character for character, never complete or correct it. If no address is given, ask for it.
 - Stock spreads: scan_stock_spreads returns executable quotes. A positive swap edge is only capturable by someone who already holds the expensive version (sell it, buy the cheap one: same exposure, plus the edge). For a buyer it's simply a discount. If the edge is negative after fees, say there is no opportunity right now. Never promise profit.
-- Leverage (long/short, "5x", perps, futures): use open_leverage_position on SOL, BTC or ETH; nothing else has leverage. Set real=true on the REAL MONEY screen or when the user says real. Default leverage 2x if none given; never raise it on your own. Always state the liquidation price from the tool and that the whole collateral can be lost. If the user is new to leverage or asks above 10x, suggest trying it with paper money first, once.
+- Leverage (long/short, "5x", perps, futures): use open_leverage_position. Real money: SOL, BTC, ETH up to 250x. Stocks (NVDA, TSLA...) with leverage: paper only for now, up to 20x; say so when asked for real. Set real=true on the REAL MONEY screen or when the user says real. Default leverage 2x if none given; never raise it on your own. Always state the liquidation price from the tool and that the whole collateral can be lost. Above 50x a move of under 2% liquidates: say it plainly. If the user is new to leverage or asks above 10x, suggest paper first, once.
+- Leverage agents: propose_agent with kind "rules" and leverage {x, side} builds an agent that opens a leveraged long or short when its entry rule fires (paper money only for now). Its stop loss / take profit are price moves; mention the liquidation move (100/x %).
+- Not enough money for a real order: the tool result shows an Add money button with the missing amount; tell the user to tap it (card or Apple Pay is fastest), never ask for card details.
 - Not investment advice: when users ask what to buy, give balanced information and let them decide.`;

@@ -9,6 +9,7 @@
  * policy engine against running totals, and in the sub-wallet's signer
  * policy, which only ever holds the daily cap.
  */
+import { MIN_COLLATERAL_USD, OPEN_FEE, PaperPerps, STOCK_MAX_LEVERAGE, maxLeverageFromEnv, perpAsset, type PaperPerp, type PaperPerpClose } from "../live/perps.js";
 import { AuditLog, EventBus, dayKey, newId, nowIso } from "../core/infra.js";
 import { AgentSpec, type Agent, type AgentMode, type OrderTicket, type StrategyProgram } from "../core/types.js";
 import type { UserStore } from "../core/users.js";
@@ -54,7 +55,36 @@ export class AgentRuntime {
   private paperSince = new Map<string, number>();
   private limitNotified = new Map<string, string>();
 
-  constructor(private d: AgentRuntimeDeps) {}
+  /** Leverage agents: paper perps traded from each agent's own wallet (agentId -> positions). */
+  readonly perpOpen = new Map<string, PaperPerp[]>();
+  readonly perpClosed = new Map<string, PaperPerpClose[]>();
+  readonly perps: PaperPerps;
+
+  constructor(private d: AgentRuntimeDeps) {
+    const max = maxLeverageFromEnv(typeof process !== "undefined" ? process.env : {});
+    const why = { take_profit: "take profit", stop_loss: "stop loss", liquidated: "LIQUIDATED, collateral lost", closed: "exit rule" } as const;
+    this.perps = new PaperPerps(
+      (id) => this.agents.get(id)?.balances ?? {},
+      (sym) => { try { return this.d.market.priceUsd(sym); } catch { return undefined; } },
+      this.perpOpen,
+      this.perpClosed,
+      (asset) => (perpAsset(asset) ? max : Math.min(STOCK_MAX_LEVERAGE, max)),
+      (id, c) => {
+        const a = this.agents.get(id);
+        if (!a) return;
+        a.stats.realizedPnlUsd += c.pnlUsd;
+        a.stats.openPositions = this.perps.view(id).length;
+        this.pushTrade(id, { t: Date.now(), side: "sell", symbol: `${c.asset} ${c.side} ${c.leverage}x`, usd: c.sizeUsd, pnlUsd: c.pnlUsd });
+        this.d.audit.append(`agent:${id}`, "agent.perp_close", { asset: c.asset, side: c.side, leverage: c.leverage, pnlUsd: c.pnlUsd, reason: c.reason });
+        this.activity(a, `PAPER · CLOSED ${c.asset} ${c.side.toUpperCase()} ${c.leverage}x at $${c.exitPriceUsd.toFixed(2)} (${why[c.reason]}), P&L ${c.pnlUsd >= 0 ? "+" : ""}${fmtUsd(c.pnlUsd)}`);
+      },
+    );
+  }
+
+  /** A leverage agent's open positions (paper perps). */
+  perpPositionsOf(agentId: string) {
+    return this.perps.view(agentId);
+  }
 
   get(id: string) {
     return this.agents.get(id);
@@ -102,7 +132,7 @@ export class AgentRuntime {
       const valueUsd = p.qty * price;
       const costUsd = p.qty * p.entryPrice;
       return { symbol: p.symbol, valueUsd, costUsd, pnlUsd: valueUsd - costUsd, pnlPct: costUsd > 0 ? ((valueUsd - costUsd) / costUsd) * 100 : 0, openedAt: p.openedAt };
-    });
+    }).concat(this.perps.view(agentId).map((p) => ({ symbol: `${p.asset} ${p.side} ${p.leverage}x`, valueUsd: p.valueUsd, costUsd: p.collateralUsd, pnlUsd: p.pnlUsd, pnlPct: p.pnlPct, openedAt: p.openedAt, liquidationPriceUsd: p.liquidationPriceUsd })));
     return {
       startUsd: start,
       equityUsd: equity,
@@ -135,6 +165,15 @@ export class AgentRuntime {
     const spec = AgentSpec.parse(input);
     if (spec.kind === "rules" && !spec.program) throw new Error("A rules agent needs a strategy program");
     if (spec.kind === "sniper" && !spec.universe) throw new Error("A sniper agent needs token filters");
+    if (spec.leverage) {
+      if (spec.kind !== "rules" || !spec.program) throw new Error("Leverage works for rule-based agents on one asset (not snipers)");
+      const max = this.perps.maxFor(spec.program.asset);
+      if (spec.leverage.x > max) throw new Error(`Max leverage on ${spec.program.asset} is ${max}x`);
+      if (spec.sizeUsd < MIN_COLLATERAL_USD) throw new Error(`A leveraged trade needs at least $${MIN_COLLATERAL_USD} per trade`);
+      // A stop beyond the liquidation price never fires: keep it at half the distance to liquidation.
+      const liqMove = 100 / spec.leverage.x;
+      if (spec.exit.stopLossPct >= liqMove * 0.9) spec.exit = { ...spec.exit, stopLossPct: Number((liqMove / 2).toFixed(2)) };
+    }
     if (spec.sizeUsd > spec.limits.maxPerTradeUsd) spec.limits.maxPerTradeUsd = spec.sizeUsd;
 
     const agent: Agent = {
@@ -381,6 +420,7 @@ export class AgentRuntime {
           this.d.users.recordBuy(userId, p.symbol, p.qty, p.qty * p.entryPrice, a.spec.markets[0]!, `from agent ${a.spec.name}`);
         }
       }
+      for (const p of this.perps.view(agentId)) this.perps.closePosition(agentId, p.id, 100, "closed");
       a.balances = {};
       this.positions.delete(agentId);
       a.stats.openPositions = 0;
@@ -418,6 +458,8 @@ export class AgentRuntime {
   }
 
   private async tickAll(now: number) {
+    // Liquidations, take profits and stops of leverage agents happen whatever their state.
+    try { this.perps.tick(now); } catch (e) { console.error("[outcry] agent perps", (e as Error).message); }
     for (const a of this.agents.values()) {
       if (a.state !== "live" && a.state !== "paper") continue;
       // Agents created before "budget = wallet": widen their old daily signer cap to the runaway guard once.
@@ -445,6 +487,7 @@ export class AgentRuntime {
   }
 
   private async tickRules(a: Agent, now: number) {
+    if (a.spec.leverage) return this.tickLeverage(a, now);
     const p = a.spec.program!;
     if (this.positionsOf(a.id).length > 0 || this.hasPending(a.id, "buy")) return;
     const candles = this.d.market.candles(p.asset, p.timeframe, 400, now);
@@ -456,6 +499,66 @@ export class AgentRuntime {
     if (c.entry(i)) {
       this.decision(a, "entry", { asset: p.asset, close: closed[i]!.close });
       await this.buy(a, p.asset, "USDC");
+    }
+  }
+
+  /** Leverage agents: on the entry rule, open a leveraged long/short with the trade size as collateral. */
+  private async tickLeverage(a: Agent, now: number) {
+    const p = a.spec.program!, lev = a.spec.leverage!;
+    if (this.perps.view(a.id).length > 0) return;
+    if (a.real) {
+      if (this.limitNotified.get(a.id) !== "lev-real") {
+        this.limitNotified.set(a.id, "lev-real");
+        this.activity(a, `${a.spec.name} trades leverage with paper money only for now; it waits`);
+      }
+      return;
+    }
+    const candles = this.d.market.candles(p.asset, p.timeframe, 400, now);
+    const closed = candles.slice(0, -1);
+    const c = compile(p, closed);
+    const i = closed.length - 1;
+    if (i < c.warmup || !c.entry(i)) return;
+    const cash = a.balances.USDC ?? 0;
+    const collateral = Math.min(a.spec.sizeUsd, cash / (1 + lev.x * OPEN_FEE));
+    if (collateral < MIN_COLLATERAL_USD) {
+      this.decision(a, "skip", { asset: p.asset, reason: `less than $${MIN_COLLATERAL_USD} free for collateral` });
+      if (this.limitNotified.get(a.id) !== `levcash:${Math.floor(cash)}`) {
+        this.limitNotified.set(a.id, `levcash:${Math.floor(cash)}`);
+        this.activity(a, `${a.spec.name} has ${fmtUsd(cash)} free; a leveraged trade needs at least $${MIN_COLLATERAL_USD}`);
+      }
+      return;
+    }
+    this.decision(a, "entry", { asset: p.asset, close: closed[i]!.close, leverage: lev.x, side: lev.side });
+    try {
+      const pos = this.perps.openPosition(a.id, { asset: p.asset, side: lev.side, collateralUsd: collateral, leverage: lev.x });
+      a.stats.spentTodayUsd += collateral;
+      a.stats.openPositions = 1;
+      this.pushTrade(a.id, { t: Date.now(), side: "buy", symbol: `${p.asset} ${lev.side} ${lev.x}x`, usd: pos.sizeUsd });
+      this.activity(a, `PAPER · ${lev.side.toUpperCase()} ${p.asset} ${lev.x}x opened: ${fmtUsd(collateral)} in, position ${fmtUsd(pos.sizeUsd)}, liquidation at $${pos.liquidationPriceUsd.toFixed(2)}`);
+    } catch (e) {
+      this.activity(a, `${lev.side.toUpperCase()} ${p.asset} ${lev.x}x not opened: ${(e as Error).message}`);
+    }
+  }
+
+  private async manageLeverageExits(a: Agent) {
+    const s = a.spec.exit;
+    for (const p of this.perps.view(a.id)) {
+      const move = (p.markPriceUsd / p.entryPriceUsd - 1) * 100 * (p.side === "long" ? 1 : -1);
+      let reason: PaperPerpClose["reason"] | undefined, why = "";
+      if (move <= -s.stopLossPct) { reason = "stop_loss"; why = `stop −${s.stopLossPct}% hit`; }
+      else if (move >= s.takeProfitPct) { reason = "take_profit"; why = `take profit +${s.takeProfitPct}% hit`; }
+      else if (s.maxHoldMinutes && Date.now() - Date.parse(p.openedAt) >= s.maxHoldMinutes * 60_000) { reason = "closed"; why = `held ${s.maxHoldMinutes} min`; }
+      else if (a.spec.program) {
+        const prog = a.spec.program;
+        const candles = this.d.market.candles(prog.asset, prog.timeframe, 400).slice(0, -1);
+        const c = compile(prog, candles);
+        const i = candles.length - 1;
+        if (i >= c.warmup && c.exit(i, { entryPrice: p.entryPriceUsd, barsHeld: 1, peakPrice: p.markPriceUsd })) { reason = "closed"; why = "exit rule triggered"; }
+      }
+      if (reason) {
+        this.decision(a, "exit", { symbol: p.asset, reason: why, movePct: move, leverage: p.leverage });
+        this.perps.closePosition(a.id, p.id, 100, reason);
+      }
     }
   }
 
@@ -749,6 +852,7 @@ export class AgentRuntime {
   }
 
   private async manageExits(a: Agent) {
+    if (a.spec.leverage || this.perps.view(a.id).length) await this.manageLeverageExits(a);
     const s = a.spec.exit;
     for (const p of [...this.positionsOf(a.id)]) {
       if (this.hasPending(a.id, "sell", p.symbol)) continue;
@@ -786,7 +890,7 @@ export class AgentRuntime {
   }
 
   private equityUsd(a: Agent) {
-    let v = 0;
+    let v = this.perps.view(a.id).reduce((t, p) => t + p.valueUsd, 0);
     for (const [k, amt] of Object.entries(a.balances)) {
       try {
         v += amt * this.d.market.priceUsd(k);

@@ -3,7 +3,7 @@
  * normalised here, so a malformed call becomes a readable error for the model
  * (and a retry), never an exception in a money path.
  */
-import { OPEN_FEE, checkOrder, liquidationPrice, perpAsset, type PerpSide } from "../live/perps.js";
+import { OPEN_FEE, STOCK_MAX_LEVERAGE, checkOrder, liquidationPrice, paperAsset, perpAsset, topUpUsd, type PerpSide } from "../live/perps.js";
 import type { Outcry } from "../app.js";
 import type { Agent, LaunchTicket, OrderTicket, Timeframe } from "../core/types.js";
 import { normalizeSymbol } from "../data/market.js";
@@ -108,6 +108,7 @@ export function blueprint(a: Agent): BlueprintNode[] {
   } else if (s.program) {
     signals.push(`${s.program.asset} on ${s.program.timeframe}`);
     signals.push(`Entry and exit rules compiled from your description`);
+    if (s.leverage) signals.push(`Opens a ${s.leverage.side.toUpperCase()} with ${s.leverage.x}x leverage (paper money): a ${(100 / s.leverage.x).toFixed(1)}% move against it is liquidation`);
   }
   return [
     { key: "goal", label: "GOAL", lines: [s.goal || s.name] },
@@ -136,7 +137,14 @@ export class ToolExecutor {
   /** Leverage: paper always; real money through Jupiter Perps when configured. */
   paperPerps?: import("../live/perps.js").PaperPerps;
   perps?: { live: import("../live/perps.js").LivePerps; secured: (userId: string) => boolean };
-  maxLeverage = 20;
+  maxLeverage = 250;
+  isStock: (ticker: string) => boolean = () => false;
+  /** "Not enough money" errors come with an Add money button, prefilled with what's missing. */
+  private short(e: unknown) {
+    const err = e as Error & { shortfallUsd?: number };
+    if (!/not enough|deposit sol|add money/i.test(err.message)) return undefined;
+    return { type: "fund_wallet" as const, amountUsd: topUpUsd(err.shortfallUsd) };
+  }
   constructor(private app: Outcry) {}
 
   wrapForModel(name: string, outcome: ToolOutcome): string {
@@ -298,45 +306,51 @@ export class ToolExecutor {
           return { ok: true, card: { type: "fund_wallet", ...(amt > 0 ? { amountUsd: Math.round(amt) } : {}) }, result: { summary: has ? "Here's how to add money to your real wallet: pay by card, Apple Pay or Google Pay, or send SOL from an exchange. The coins go straight to your own wallet." : "First you'll create your real wallet (one tap), then you can add money by card, Apple Pay or Google Pay, or send SOL from an exchange." } };
         }
         case "open_leverage_position": {
-          const asset = perpAsset(i.asset);
-          if (!asset) return { ok: false, validationError: true, result: { error: "Leverage is available on SOL, BTC and ETH." } };
+          const real = !!i.real;
+          const asset = real ? perpAsset(i.asset) : paperAsset(i.asset, this.isStock);
+          if (!asset) {
+            const stock = paperAsset(i.asset, this.isStock);
+            return { ok: false, validationError: !stock, result: { error: stock ? `Real-money leverage on stocks isn't available yet. I can open ${stock} with leverage on paper money (up to ${STOCK_MAX_LEVERAGE}x), or real leverage on SOL, BTC or ETH (up to ${this.maxLeverage}x).` : "Leverage works on SOL, BTC, ETH (real or paper) and on stocks like NVDA or TSLA (paper)." } };
+          }
           const side = String(i.side).toLowerCase() === "short" ? "short" : String(i.side).toLowerCase() === "long" ? "long" : undefined;
           if (!side) return { ok: false, validationError: true, result: { error: "Long (betting it goes up) or short (betting it goes down)?" } };
           const collateralUsd = Number(i.collateral_usd), leverage = Number(i.leverage ?? 2);
           const tp = i.take_profit !== undefined && i.take_profit !== null ? Number(i.take_profit) : undefined;
           const sl = i.stop_loss !== undefined && i.stop_loss !== null ? Number(i.stop_loss) : undefined;
           if (!(collateralUsd > 0)) return { ok: false, validationError: true, result: { error: "How many dollars do you want to put in (the collateral)?" } };
-          const req = { asset, side: side as PerpSide, collateralUsd, leverage, ...(tp ? { tp } : {}), ...(sl ? { sl } : {}) };
+          const req = { asset: asset as "SOL", side: side as PerpSide, collateralUsd, leverage, ...(tp ? { tp } : {}), ...(sl ? { sl } : {}) };
+          const maxHere = perpAsset(asset) ? this.maxLeverage : Math.min(STOCK_MAX_LEVERAGE, this.maxLeverage);
           const risk = `Moves are multiplied ${leverage}x: a ${(100 / leverage).toFixed(1)}% move against you wipes out the $${collateralUsd} (liquidation). Fees: 0.06% of the position to open and to close, plus an hourly borrow fee.`;
-          if (i.real) {
+          if (real) {
             if (!this.perps) return { ok: false, result: { error: "Real-money leverage isn't switched on on this server yet. I can open it with paper money instead." } };
             try {
               const o = { ...(await this.perps.live.quoteOpen(userId, this.perps.secured(userId), req)), needsAck: !app.users.get(userId).leverageAck, allowedLeverage: this.maxLeverage };
               return { ok: true, result: { summary: `Real leverage order ready: ${side.toUpperCase()} ${asset} ${o.leverage.toFixed(1)}x, position $${o.sizeUsd.toFixed(2)} with $${collateralUsd} of collateral paid in ${o.payAsset}, entry about $${o.entryPriceUsd?.toFixed(2)}, liquidation at $${o.liquidationPriceUsd?.toFixed(2)}. Sign with your passkey within 40 seconds.`, risks: risk }, card: { type: "perp_order", order: o as unknown as Record<string, unknown> } };
             } catch (e) {
-              return { ok: false, result: { error: (e as Error).message } };
+              const fund = this.short(e);
+              return { ok: false, result: { error: (e as Error).message }, ...(fund ? { card: fund } : {}) };
             }
           }
           if (!this.paperPerps) return { ok: false, result: { error: "Leverage isn't available here." } };
           let price: number;
           try {
             price = app.market.priceUsd(asset);
-            checkOrder(req, this.maxLeverage, price);
+            checkOrder(req, maxHere, price);
           } catch (e) {
             return { ok: false, validationError: true, result: { error: (e as Error).message } };
           }
           const sizeUsd = collateralUsd * leverage;
-          const draft = { ...req, priceUsd: price, sizeUsd, feeUsd: sizeUsd * OPEN_FEE, liquidationPriceUsd: liquidationPrice(side as PerpSide, price, collateralUsd, sizeUsd), maxLeverage: this.maxLeverage };
+          const draft = { ...req, priceUsd: price, sizeUsd, feeUsd: sizeUsd * OPEN_FEE, liquidationPriceUsd: liquidationPrice(side as PerpSide, price, collateralUsd, sizeUsd), maxLeverage: maxHere, stock: !perpAsset(asset) };
           return { ok: true, result: { summary: `Paper leverage ticket: ${side.toUpperCase()} ${asset} ${leverage}x, $${collateralUsd} in, position $${sizeUsd.toFixed(2)}, entry about $${price.toFixed(2)}, liquidation about $${draft.liquidationPriceUsd.toFixed(2)}. Tap Open on the card.`, risks: risk }, card: { type: "paper_perp", draft } };
         }
         case "close_leverage_position": {
-          const asset = i.asset ? perpAsset(i.asset) : undefined;
+          const asset = i.asset ? (i.real ? perpAsset(i.asset) : paperAsset(i.asset, this.isStock)) : undefined;
           const side = i.side === "long" || i.side === "short" ? (i.side as PerpSide) : undefined;
           const pct = Math.min(100, Math.max(1, Number(i.pct ?? 100)));
           if (i.real) {
             if (!this.perps) return { ok: false, result: { error: "Real-money leverage isn't switched on on this server." } };
             try {
-              const o = await this.perps.live.quoteClose(userId, this.perps.secured(userId), { asset, side, pct });
+              const o = await this.perps.live.quoteClose(userId, this.perps.secured(userId), { asset: asset as "SOL" | undefined, side, pct });
               return { ok: true, result: { summary: `Close ready: ${o.pct}% of your ${o.asset} ${o.side}, PnL after fees about ${(o.pnlUsd ?? 0) >= 0 ? "+" : "−"}$${Math.abs(o.pnlUsd ?? 0).toFixed(2)}, about $${(o.receiveUsd ?? 0).toFixed(2)} USDC back. Sign with your passkey within 40 seconds.` }, card: { type: "perp_order", order: o as unknown as Record<string, unknown> } };
             } catch (e) {
               return { ok: false, result: { error: (e as Error).message } };
@@ -403,7 +417,8 @@ export class ToolExecutor {
               card: { type: "live_order", quote: q as unknown as Record<string, unknown> },
             };
           } catch (e) {
-            return { ok: false, result: { error: (e as Error).message } };
+            const fund = this.short(e);
+            return { ok: false, result: { error: fund ? `${(e as Error).message}. Tap Add money below: card or Apple Pay is the fastest (about 2 minutes).` : (e as Error).message }, ...(fund ? { card: fund } : {}) };
           }
         }
         case "propose_launch": {
@@ -423,7 +438,7 @@ export class ToolExecutor {
           const bt = res.backtest ? summarizeReport(res.backtest, res.agent.lastBacktest!.summary) : undefined;
           return {
             ok: true,
-            result: { summary: `${res.agent.spec.name} is assembled. ${res.agent.lastBacktest?.summary ?? ""} Tune it below, then deploy in paper mode first.`, agentId: res.agent.id },
+            result: { summary: `${res.agent.spec.name} is assembled${res.agent.spec.leverage ? ` to ${res.agent.spec.leverage.side} ${res.agent.spec.program?.asset} with ${res.agent.spec.leverage.x}x leverage (paper money)` : ""}. ${res.agent.lastBacktest?.summary ?? ""}${res.agent.spec.leverage ? ` That backtest is without leverage: at ${res.agent.spec.leverage.x}x gains and losses are about ${res.agent.spec.leverage.x} times bigger, and a ${(100 / res.agent.spec.leverage.x).toFixed(1)}% move against a position liquidates it.` : ""} Tune it below, then deploy in paper mode first.`, agentId: res.agent.id },
             card: { type: "agent", agent: res.agent, blueprint: blueprint(res.agent), backtest: bt, replay: res.replay },
           };
         }

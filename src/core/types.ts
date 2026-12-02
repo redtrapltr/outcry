@@ -280,6 +280,8 @@ export const AgentSpec = z.object({
   }),
   limits: AgentLimits,
   mode: AgentMode.default("paper"),
+  /** Rules agents: open a leveraged long or short (paper perps) instead of buying the asset. */
+  leverage: z.object({ x: z.number().min(1.1).max(250), side: z.enum(["long", "short"]) }).optional(),
 });
 export type AgentSpec = z.infer<typeof AgentSpec>;
 

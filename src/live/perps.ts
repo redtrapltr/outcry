@@ -31,6 +31,21 @@ export const MAINTENANCE = 0.002;
 export const MIN_COLLATERAL_USD = 10;
 const TICKET_TTL_MS = 40_000;
 
+/** Stocks with paper leverage (real stock leverage needs another venue): capped like stock perps elsewhere. */
+export const STOCK_MAX_LEVERAGE = 20;
+/** Jupiter Perps' own ceiling on SOL, BTC and ETH. */
+export const VENUE_MAX_LEVERAGE = 250;
+export const STOCK_NAMES: Record<string, string> = { NVIDIA: "NVDA", TESLA: "TSLA", APPLE: "AAPL", MICROSOFT: "MSFT", GOOGLE: "GOOGL", ALPHABET: "GOOGL", AMAZON: "AMZN", META: "META", FACEBOOK: "META", NETFLIX: "NFLX", PALANTIR: "PLTR", COINBASE: "COIN", MICROSTRATEGY: "MSTR", STRATEGY: "MSTR", ROBINHOOD: "HOOD", AMD: "AMD", INTEL: "INTC" };
+
+/** Paper leverage: SOL/BTC/ETH, or any stock the market prices (NVDA, "nvidia", "NVDAx"). */
+export function paperAsset(s: unknown, isStock: (ticker: string) => boolean): string | undefined {
+  const crypto = perpAsset(s);
+  if (crypto) return crypto;
+  const raw = String(s ?? "").trim().toUpperCase().replace(/^\$/, "");
+  for (const c of [STOCK_NAMES[raw], raw, raw.replace(/(X|ON)$/, "")]) if (c && /^[A-Z.]{1,6}$/.test(c) && isStock(c)) return c;
+  return undefined;
+}
+
 export function perpAsset(s: unknown): PerpAsset | undefined {
   const k = String(s ?? "").trim().toUpperCase().replace(/^\$/, "");
   const m: Record<string, PerpAsset> = { SOL: "SOL", SOLANA: "SOL", BTC: "BTC", BITCOIN: "BTC", WBTC: "BTC", XBT: "BTC", ETH: "ETH", ETHEREUM: "ETH", ETHER: "ETH" };
@@ -51,7 +66,7 @@ export function pnlUsd(side: PerpSide, entry: number, mark: number, sizeUsd: num
 export function checkOrder(req: { collateralUsd: number; leverage: number; tp?: number; sl?: number; side: PerpSide }, maxLeverage: number, price: number) {
   if (!(req.collateralUsd >= MIN_COLLATERAL_USD)) throw new Error(`Put in at least $${MIN_COLLATERAL_USD}`);
   if (!(req.leverage >= 1.1)) throw new Error("Leverage starts at 1.1x");
-  if (req.leverage > maxLeverage) throw new Error(`Max leverage here is ${maxLeverage}x`);
+  if (req.leverage > maxLeverage) throw new Error(`Max leverage on this market is ${maxLeverage}x`);
   const up = req.side === "long";
   if (req.tp !== undefined && (up ? req.tp <= price : req.tp >= price)) throw new Error(`Take profit for a ${req.side} must be ${up ? "above" : "below"} the current price ($${price.toFixed(2)})`);
   if (req.sl !== undefined && (up ? req.sl >= price : req.sl <= price)) throw new Error(`Stop loss for a ${req.side} must be ${up ? "below" : "above"} the current price ($${price.toFixed(2)})`);
@@ -63,7 +78,7 @@ export function checkOrder(req: { collateralUsd: number; leverage: number; tp?: 
 
 export interface PaperPerp {
   id: string;
-  asset: PerpAsset;
+  asset: string;
   side: PerpSide;
   collateralUsd: number;
   leverage: number;
@@ -78,7 +93,7 @@ export interface PaperPerp {
 
 export interface PaperPerpClose {
   id: string;
-  asset: PerpAsset;
+  asset: string;
   side: PerpSide;
   sizeUsd: number;
   leverage: number;
@@ -92,25 +107,27 @@ export interface PaperPerpClose {
 
 export class PaperPerps {
   constructor(
-    private users: UserStore,
-    private price: (asset: PerpAsset) => number | undefined,
-    /** userId -> open positions; userId -> closed ones (persisted by the caller). */
+    /** The cash balances an owner trades from (a user's paper wallet, or an agent's own wallet). */
+    private wallet: (ownerId: string) => Record<string, number>,
+    private price: (asset: string) => number | undefined,
+    /** ownerId -> open positions; ownerId -> closed ones (persisted by the caller). */
     readonly open: Map<string, PaperPerp[]>,
     readonly closed: Map<string, PaperPerpClose[]>,
-    private maxLeverage: number,
-    private onClose?: (userId: string, c: PaperPerpClose) => void,
+    /** Max leverage for an asset. */
+    readonly maxFor: (asset: string) => number,
+    private onClose?: (ownerId: string, c: PaperPerpClose) => void,
   ) {}
 
-  private mark(asset: PerpAsset) {
+  private mark(asset: string) {
     const p = this.price(asset);
     if (!(p && p > 0)) throw new Error(`No live ${asset} price right now, try again in a moment`);
     return p;
   }
 
-  openPosition(userId: string, req: { asset: PerpAsset; side: PerpSide; collateralUsd: number; leverage: number; tp?: number; sl?: number }): PaperPerp {
+  openPosition(userId: string, req: { asset: string; side: PerpSide; collateralUsd: number; leverage: number; tp?: number; sl?: number }): PaperPerp {
     const entry = this.mark(req.asset);
-    checkOrder(req, this.maxLeverage, entry);
-    const u = this.users.get(userId);
+    checkOrder(req, this.maxFor(req.asset), entry);
+    const u = { balances: this.wallet(userId) };
     const sizeUsd = req.collateralUsd * req.leverage;
     const fee = sizeUsd * OPEN_FEE;
     const cash = u.balances.USDC ?? 0;
@@ -159,7 +176,7 @@ export class PaperPerps {
     const gross = pnlUsd(p.side, p.entryPriceUsd, exit, size);
     // You can't lose more than the collateral.
     const back = reason === "liquidated" ? 0 : Math.max(0, coll + gross - fees);
-    const u = this.users.get(userId);
+    const u = { balances: this.wallet(userId) };
     u.balances.USDC = (u.balances.USDC ?? 0) + back;
     const c: PaperPerpClose = { id: p.id, asset: p.asset, side: p.side, sizeUsd: size, leverage: p.leverage, entryPriceUsd: p.entryPriceUsd, exitPriceUsd: exit, pnlUsd: back - coll, feesUsd: fees, reason, at: nowIso() };
     if (f >= 0.999) this.open.set(userId, list.filter((x) => x !== p));
@@ -371,12 +388,14 @@ export class LivePerps {
     const solPrice = pf && pf.sol > 0 ? pf.solUsd / pf.sol : (this.d.price("SOL") ?? 0);
     const solSpare = pf ? Math.max(0, pf.sol - 0.01) * solPrice : 0;
     let payAsset: "USDC" | "SOL", payAmount: number, raw: string;
+    const need = req.collateralUsd * (1 + req.leverage * OPEN_FEE);
     if (usdc + 1e-6 >= req.collateralUsd) {
       payAsset = "USDC"; payAmount = req.collateralUsd; raw = String(Math.round(req.collateralUsd * 1e6));
     } else if (solPrice > 0 && solSpare >= req.collateralUsd) {
       payAsset = "SOL"; payAmount = req.collateralUsd / solPrice; raw = String(Math.round(payAmount * 1e9));
     } else {
-      throw new Error(`Not enough in your real wallet: $${usdc.toFixed(2)} USDC and $${solSpare.toFixed(2)} of spare SOL. Add money first.`);
+      const have = Math.max(usdc, solSpare);
+      throw Object.assign(new Error(`Not enough money in your real wallet yet: you have $${have.toFixed(2)} free and this needs $${need.toFixed(2)}. Tap Add money below: card or Apple Pay is the fastest (about 2 minutes), then ask again.`), { shortfallUsd: need - have });
     }
     const tpsl = [
       ...(req.tp !== undefined ? [{ receiveToken: "USDC", triggerPrice: String(Math.round(req.tp * 1e6)), requestType: "tp" }] : []),
@@ -456,6 +475,11 @@ export class LivePerps {
 }
 
 export function maxLeverageFromEnv(env: Record<string, string | undefined>) {
-  const n = Number(env.OUTCRY_PERPS_MAX_LEVERAGE ?? 20);
-  return Number.isFinite(n) ? Math.min(100, Math.max(1.1, n)) : 20;
+  const n = Number(env.OUTCRY_PERPS_MAX_LEVERAGE ?? VENUE_MAX_LEVERAGE);
+  return Number.isFinite(n) ? Math.min(VENUE_MAX_LEVERAGE, Math.max(1.1, n)) : VENUE_MAX_LEVERAGE;
+}
+
+/** How much to suggest adding: what's missing plus a little room, rounded up, at least the card minimum ($20). */
+export function topUpUsd(shortfallUsd: number | undefined) {
+  return Math.max(20, Math.ceil(((shortfallUsd ?? 20) * 1.05 + 1) / 5) * 5);
 }

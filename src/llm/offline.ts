@@ -6,6 +6,7 @@
  * with no API key (demos, CI, local dev), and it doubles as the T0 intent
  * classifier, which costs nothing per turn.
  */
+import { STOCK_NAMES } from "../live/perps.js";
 import type { ChatRequest, ChatResponse, ContentBlock, ModelProvider } from "./types.js";
 
 export type Intent = "launch" | "agent" | "strategy" | "order" | "control" | "explain" | "portfolio" | "research" | "smalltalk" | "refuse";
@@ -149,7 +150,9 @@ export function parseAgent(t: string) {
     return { ...base, markets: ["memes"], kind: "sniper", universe };
   }
   const strat = parseStrategy(t).program;
-  return { ...base, markets: [/nvda|spy|stock/.test(s) ? "stocks" : "swaps"], kind: "rules", program: { ...strat, name: `${name} rules` } };
+  const levX = s.match(/(\d+(?:\.\d+)?)\s*x\b/)?.[1] ?? s.match(/leverage\s*(?:of\s*)?(\d+(?:\.\d+)?)/)?.[1];
+  const leverage = levX || /\b(leverage|leveraged|perps?)\b|\bshort\b(?![- ]term)/.test(s) ? { x: Number(levX ?? 3), side: /\bshort\b(?![- ]term)/.test(s) ? "short" : "long" } : undefined;
+  return { ...base, markets: [/nvda|spy|stock/.test(s) ? "stocks" : "swaps"], kind: "rules", program: { ...strat, name: `${name} rules` }, ...(leverage ? { leverage } : {}) };
 }
 
 export function parseControl(t: string) {
@@ -189,12 +192,13 @@ export function parseWithdrawal(text: string) {
 export const ADD_FUNDS = /\b(add|deposit|put in|load)\s+(some\s+)?(money|funds|cash|euros?|dollars?|francs?)\b(?!.*\b(agent|bot|sniper)\b)|\b(fund|top up|top-up|topup|load)\s+(up\s+)?(my\s+)?(real\s+)?(wallet|account)\b|\b(with|by|using)\s+(my\s+|a\s+)?(credit\s+|debit\s+)?(card|apple pay|google pay)\b|\bon-?ramp\b|\bbuy crypto\b/i;
 /** "pre-IPO", "private companies", "before the IPO", "OpenAI shares". */
 export const PRE_IPO = /\bpre-?ipo\b|\bprivate (compan|market|stock)|\bbefore (the |its |their )?ipo\b|\bprestocks?\b|\b(openai|anduril|xai|kalshi|polymarket|neuralink|figure ai|perplexity|databricks|groq|harvey|oura|saronic|safe superintelligence|epic games)\b/i;
-const LEV_ASSET = /\b(sol|solana|btc|bitcoin|eth|ether|ethereum)\b/i;
+const LEV_ASSET = /\b(sol|solana|btc|bitcoin|eth|ether|ethereum|nvda|nvidia|tsla|tesla|aapl|apple|msft|microsoft|googl|google|amzn|amazon|meta|spy|qqq|coin|coinbase|mstr|pltr|palantir|amd|hood|nflx|netflix)\b/i;
+const CRYPTO_OF: Record<string, string> = { sol: "SOL", solana: "SOL", btc: "BTC", bitcoin: "BTC", eth: "ETH", ether: "ETH", ethereum: "ETH" };
+const levAsset = (w: string | undefined) => (w ? CRYPTO_OF[w.toLowerCase()] ?? STOCK_NAMES[w.toUpperCase()] ?? w.toUpperCase() : undefined);
 const LEV_WORDS = /\b\d+(?:[.,]\d+)?\s*x\b|\bleverage[d]?\b|\bperps?\b|\bfutures?\b|(?<!\b(?:how|as|so|too|in)\s)\b(long|short)\b/i;
 /** "long SOL 5x with $20", "short btc $50 10x tp 60000 sl 70000", "open a 3x eth long for 25 dollars". */
 export function parseLeverage(t: string) {
-  const assetWord = t.match(LEV_ASSET)?.[1]?.toLowerCase() ?? "sol";
-  const asset = assetWord.startsWith("b") ? "BTC" : assetWord.startsWith("e") ? "ETH" : "SOL";
+  const asset = levAsset(t.match(LEV_ASSET)?.[1]) ?? "SOL";
   const lev = t.match(/(\d+(?:[.,]\d+)?)\s*x\b/i)?.[1] ?? t.match(/leverage\s*(?:of\s*)?(\d+(?:[.,]\d+)?)/i)?.[1];
   const usd = t.match(/\$\s*(\d+(?:[.,]\d+)?)/)?.[1] ?? t.match(/(\d+(?:[.,]\d+)?)\s*(?:usd|usdc|dollars?|bucks)\b/i)?.[1];
   const tp = t.match(/\b(?:tp|take[- ]?profit)\s*(?:at|@|=)?\s*\$?(\d+(?:[.,]\d+)?)/i)?.[1];
@@ -210,6 +214,7 @@ export function parseLeverage(t: string) {
 }
 /** Which leverage tool a message asks for, if any. */
 export function leverageIntent(t: string): "open" | "close" | "positions" | undefined {
+  if (/\b(agent|bot|autopilot)\b/i.test(t)) return undefined;
   if (/\b(leverage|perp|long|short)s?\s+positions?\b|\bmy\s+(longs|shorts|perps|leverage)\b/i.test(t)) return "positions";
   if (/\bclose\b/i.test(t) && (/\b(long|short|perps?|leverage)\b/i.test(t) || (LEV_ASSET.test(t) && /\bposition\b/i.test(t)))) return "close";
   if (LEV_ASSET.test(t) && LEV_WORDS.test(t) && !/\b(what|how|explain|is it)\b.*\?/i.test(t)) return "open";
@@ -263,9 +268,9 @@ export class OfflineProvider implements ModelProvider {
     const levReal = REAL_MONEY.test(text) || realScreen;
     if (lev === "positions") return call("get_leverage_positions", { real: levReal });
     if (lev === "close") {
-      const a = text.match(LEV_ASSET)?.[1]?.toLowerCase();
+      const a = levAsset(text.match(LEV_ASSET)?.[1]);
       const pct = text.match(/(\d{1,3})\s*%/)?.[1] ?? (/\bhalf\b/i.test(text) ? "50" : undefined);
-      return call("close_leverage_position", { ...(a ? { asset: a.startsWith("b") ? "BTC" : a.startsWith("e") ? "ETH" : "SOL" } : {}), ...(/\bshort\b/i.test(text) ? { side: "short" } : /\blong\b/i.test(text) ? { side: "long" } : {}), ...(pct ? { pct: Number(pct) } : {}), real: levReal });
+      return call("close_leverage_position", { ...(a ? { asset: a } : {}), ...(/\bshort\b/i.test(text) ? { side: "short" } : /\blong\b/i.test(text) ? { side: "long" } : {}), ...(pct ? { pct: Number(pct) } : {}), real: levReal });
     }
     if (lev === "open") {
       const p = parseLeverage(text);

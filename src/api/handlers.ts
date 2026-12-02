@@ -8,7 +8,7 @@ import { Jacket } from "../core/types.js";
 import type { ModelRouter } from "../llm/router.js";
 import type { Orchestrator } from "../orchestrator/orchestrator.js";
 import type { LivePilot } from "../live/pilot.js";
-import { MIN_COLLATERAL_USD, PERP_ASSETS, PaperPerps, maxLeverageFromEnv, perpAsset, type LivePerps, type PerpAsset } from "../live/perps.js";
+import { MIN_COLLATERAL_USD, PERP_ASSETS, PaperPerps, STOCK_MAX_LEVERAGE, maxLeverageFromEnv, paperAsset, perpAsset, type LivePerps, type PerpAsset } from "../live/perps.js";
 import { Growth, PLANS } from "../live/growth.js";
 import type { AuthService, RequestMeta } from "./auth.js";
 import { blueprint } from "../orchestrator/tools-exec.js";
@@ -385,16 +385,21 @@ export function createHandlers(app: Outcry, orch: Orchestrator, router: ModelRou
   });
   // --- leverage (perps): paper always, real money through Jupiter Perps -------------
   const maxLeverage = maxLeverageFromEnv(typeof process !== "undefined" ? process.env : {});
-  const perpPrice = (a: PerpAsset) => { try { return app.market.priceUsd(a); } catch { return undefined; } };
+  const perpPrice = (a: string) => { try { return app.market.priceUsd(a); } catch { return undefined; } };
+  const isStock = (t: string) => app.market.asset(t)?.kind === "tokenized_stock";
+  const maxFor = (a: string) => (perpAsset(a) ? maxLeverage : Math.min(STOCK_MAX_LEVERAGE, maxLeverage));
   const REASON = { take_profit: "hit your take profit", stop_loss: "hit your stop loss", liquidated: "was liquidated: the collateral is gone", closed: "was closed" } as const;
-  const paperPerps = new PaperPerps(app.users, perpPrice, app.growth.paperPerps, app.growth.paperPerpsClosed, maxLeverage, (uid, c) => {
+  const paperPerps = new PaperPerps((uid) => app.users.get(uid).balances, perpPrice, app.growth.paperPerps, app.growth.paperPerpsClosed, maxFor, (uid, c) => {
     if (c.reason === "closed") return;
     app.bus.publish({ type: "agent.activity", userId: uid, agentId: "", message: `Paper ${c.asset} ${c.side} ${c.leverage}x ${REASON[c.reason]} at $${c.exitPriceUsd.toFixed(2)} (${c.pnlUsd >= 0 ? "+" : "−"}$${Math.abs(c.pnlUsd).toFixed(2)}).` });
   });
   orch.tools.paperPerps = paperPerps;
   orch.tools.maxLeverage = maxLeverage;
+  orch.tools.isStock = isStock;
   const perpSide = z.enum(["long", "short"]);
-  const perpOrder = z.object({ asset: z.string().transform((s, c) => perpAsset(s) ?? (c.addIssue({ code: "custom", message: "Leverage is available on SOL, BTC and ETH" }), z.NEVER)), side: perpSide, collateralUsd: z.number().positive().max(1e7), leverage: z.number().min(1.1).max(100), tp: z.number().positive().optional(), sl: z.number().positive().optional() });
+  const perpFields = { side: perpSide, collateralUsd: z.number().positive().max(1e7), leverage: z.number().min(1.1).max(250), tp: z.number().positive().optional(), sl: z.number().positive().optional() };
+  const perpOrder = z.object({ asset: z.string().transform((s, c) => perpAsset(s) ?? (c.addIssue({ code: "custom", message: paperAsset(s, isStock) ? "Real-money leverage on stocks isn't available yet: it works with paper money for now. Real leverage: SOL, BTC, ETH." : "Real-money leverage is available on SOL, BTC and ETH" }), z.NEVER)), ...perpFields });
+  const paperOrder = z.object({ asset: z.string().transform((s, c) => paperAsset(s, isStock) ?? (c.addIssue({ code: "custom", message: "Leverage works on SOL, BTC, ETH and stocks like NVDA or TSLA" }), z.NEVER)), ...perpFields });
   const realPerps = () => {
     if (!opts.perps) throw new HttpError(501, "Real-money leverage isn't switched on on this server yet. Paper leverage works.");
     return opts.perps;
@@ -407,14 +412,14 @@ export function createHandlers(app: Outcry, orch: Orchestrator, router: ModelRou
       real = { positions, error, trades: [...(app.growth.perpTrades.get(uid) ?? [])].reverse().slice(0, 20) };
     }
     return {
-      maxLeverage, minCollateralUsd: MIN_COLLATERAL_USD,
+      maxLeverage, stockMaxLeverage: Math.min(STOCK_MAX_LEVERAGE, maxLeverage), minCollateralUsd: MIN_COLLATERAL_USD,
       markets: (Object.keys(PERP_ASSETS) as PerpAsset[]).map((a) => ({ asset: a, name: PERP_ASSETS[a].name, priceUsd: perpPrice(a) ?? null })),
       acknowledged: !!app.users.get(uid).leverageAck,
       paper: { cashUsd: app.users.get(uid).balances.USDC ?? 0, positions: paperPerps.view(uid), closed: [...(app.growth.paperPerpsClosed.get(uid) ?? [])].reverse().slice(0, 20) },
       real,
     };
   });
-  route("POST", "/api/perps/paper/open", ({ uid, body }) => paperPerps.openPosition(uid, perpOrder.parse(body)));
+  route("POST", "/api/perps/paper/open", ({ uid, body }) => paperPerps.openPosition(uid, paperOrder.parse(body)));
   route("POST", "/api/perps/paper/:id/close", ({ uid, params, body }) => {
     const b = z.object({ pct: z.number().min(1).max(100).optional() }).parse(body ?? {});
     return paperPerps.closePosition(uid, params.id!, b.pct ?? 100);
@@ -778,6 +783,7 @@ export function createHandlers(app: Outcry, orch: Orchestrator, router: ModelRou
     const b = z.object({ budgetUsd: z.number().min(5) }).parse(body);
     const a = own(app.agents.get(params.id!), uid, "Agent");
     if (app.marketplace.isCopy(a.id)) throw new HttpError(400, "Real money for copied agents comes later");
+    if (a.spec.leverage) throw new HttpError(400, "Leverage agents trade paper money for now. Real money comes once real leverage trading is confirmed working.");
     if (a.real) throw new HttpError(400, `${a.spec.name} already trades real money`);
     if (b.budgetUsd > maxAgentUsd) throw new HttpError(400, `Limit: $${maxAgentUsd} per agent`);
     const plan = app.growth.planOf(uid);
