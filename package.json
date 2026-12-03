@@ -10,7 +10,7 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "demo": "tsx scripts/demo.ts",
-    "build:web": "esbuild src/browser/entry.ts --bundle --format=iife --platform=browser --target=es2020 --minify --outfile=web/outcry-local.js && esbuild node_modules/@simplewebauthn/browser/esm/index.js --bundle --format=esm --platform=browser --target=es2020 --minify --outfile=web/webauthn.js && esbuild node_modules/@turnkey/webauthn-stamper/dist/index.mjs --bundle --format=esm --platform=browser --target=es2020 --minify --outfile=web/turnkey-stamper.js && esbuild src/browser/qr.ts --bundle --format=esm --platform=browser --target=es2020 --minify --outfile=web/qr.js"
+    "build:web": "esbuild src/browser/entry.ts --bundle --format=iife --platform=browser --target=es2020 --minify --outfile=web/outcry-local.js && esbuild node_modules/@simplewebauthn/browser/esm/index.js --bundle --format=esm --platform=browser --target=es2020 --minify --outfile=web/webauthn.js && esbuild node_modules/@turnkey/webauthn-stamper/dist/index.mjs --bundle --format=esm --platform=browser --target=es2020 --minify --outfile=web/turnkey-stamper.js && esbuild src/browser/qr.ts --bundle --format=esm --platform=browser --target=es2020 --minify --outfile=web/qr.js && esbuild src/browser/solpay.ts --bundle --format=esm --platform=browser --target=es2020 --minify --outfile=web/solpay.js"
   },
   "engines": {
     "node": ">=20"

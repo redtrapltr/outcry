@@ -10,7 +10,7 @@
  * Signing (dev.moonpay.com URL signing): base64(HMAC-SHA256(secretKey, "?query")),
  * appended URL-encoded as the last parameter `signature`.
  */
-import { createHmac } from "node:crypto";
+import { createHmac, createPrivateKey, randomUUID, sign } from "node:crypto";
 
 export const ONRAMP_FIATS = ["usd", "eur", "chf", "gbp"] as const;
 export type OnrampFiat = (typeof ONRAMP_FIATS)[number];
@@ -62,7 +62,86 @@ export class MoonPayOnramp {
   }
 }
 
-export function onrampFromEnv(env: NodeJS.ProcessEnv = process.env) {
+/** SHA256 of an empty body (widget URLs have none). */
+const EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+/** Accepts a PEM (real newlines or "\n"), or the bare base64 of a PKCS8 key. */
+export function normalizePem(raw: string) {
+  const s = raw.trim().replace(/\\n/g, "\n");
+  if (s.includes("BEGIN")) return s;
+  const b64 = s.replace(/\s+/g, "");
+  return `-----BEGIN PRIVATE KEY-----\n${b64.match(/.{1,64}/g)!.join("\n")}\n-----END PRIVATE KEY-----\n`;
+}
+
+/**
+ * Onramper widget URL, signed with Signature V2 (Ed25519). Every field we set is
+ * signed and listed in sigV2Fields (Onramper drops unsigned core fields).
+ * Canonical string: ONRAMPER-SIG-V2, timestamp, nonce, GET, /, sorted urlencoded
+ * query of the signed fields, empty headers line, sha256 of the empty body.
+ */
+export function signOnramperUrl(baseUrl: string, privateKeyPem: string, fields: Record<string, string>, display: Record<string, string> = {}, now = new Date(), nonce: string = randomUUID()) {
+  const ts = now.toISOString();
+  const q = new URLSearchParams(fields);
+  q.sort();
+  const canonical = ["ONRAMPER-SIG-V2", ts, nonce, "GET", "/", q.toString(), "", EMPTY_SHA256].join("\n");
+  const sig = sign(null, Buffer.from(canonical, "utf8"), createPrivateKey(normalizePem(privateKeyPem))).toString("base64");
+  const url = new URL(baseUrl.replace(/\/$/, "") + "/");
+  for (const [k, v] of q) url.searchParams.set(k, v);
+  for (const [k, v] of Object.entries(display)) url.searchParams.set(k, v);
+  url.searchParams.set("sigV2", `v2:${sig}`);
+  url.searchParams.set("sigV2Timestamp", ts);
+  url.searchParams.set("sigV2Nonce", nonce);
+  url.searchParams.set("sigV2Fields", [...q.keys()].join(","));
+  return { url: url.toString(), canonical };
+}
+
+/**
+ * Card / Apple Pay / Google Pay through Onramper: one integration, 25+ providers
+ * (Revolut, Stripe, Banxa, MoonPay, Transak...). Each user gets the provider with
+ * the best price and the lightest checks available where they live.
+ */
+export class OnramperOnramp {
+  readonly provider = "onramper";
+  constructor(private cfg: { apiKey: string; privateKeyPem: string; baseUrl?: string }) {
+    createPrivateKey(normalizePem(cfg.privateKeyPem)); // fail fast on a bad key
+  }
+
+  get sandbox() {
+    return this.cfg.apiKey.startsWith("pk_test");
+  }
+
+  buyUrl(o: { address: string; asset: OnrampAsset; fiat: OnrampFiat; amount: number; userRef: string; redirectUrl?: string }) {
+    const fields: Record<string, string> = {
+      apiKey: this.cfg.apiKey,
+      networkWallets: `solana:${o.address}`,
+      onlyCryptos: "sol,usdc_solana",
+      defaultCrypto: o.asset === "usdc" ? "usdc_solana" : "sol",
+      defaultFiat: o.fiat.toUpperCase(),
+      defaultAmount: String(Math.round(o.amount)),
+      partnerContext: o.userRef,
+      ...(o.redirectUrl ? { successRedirectUrl: o.redirectUrl } : {}),
+    };
+    const base = this.cfg.baseUrl ?? (this.sandbox ? "https://buy.onramper.dev" : "https://buy.onramper.com");
+    return signOnramperUrl(base, this.cfg.privateKeyPem, fields, { themeName: "dark", redirectAtCheckout: "false" }).url;
+  }
+
+  status() {
+    return { provider: this.provider, sandbox: this.sandbox };
+  }
+}
+
+export type Onramp = MoonPayOnramp | OnramperOnramp;
+
+/** Onramper when its keys are set (preferred: more providers, lighter checks), otherwise MoonPay. */
+export function onrampFromEnv(env: NodeJS.ProcessEnv = process.env): Onramp | undefined {
+  const oKey = env.ONRAMPER_API_KEY?.trim(), oPem = env.ONRAMPER_PRIVATE_KEY?.trim();
+  if (oKey && oPem) {
+    try {
+      return new OnramperOnramp({ apiKey: oKey, privateKeyPem: oPem, baseUrl: env.ONRAMPER_BASE_URL?.trim() || undefined });
+    } catch (e) {
+      console.error("[outcry] ONRAMPER_PRIVATE_KEY is not a valid Ed25519 private key:", (e as Error).message);
+    }
+  }
   const apiKey = env.MOONPAY_API_KEY?.trim();
   const secretKey = env.MOONPAY_SECRET_KEY?.trim();
   if (!apiKey || !secretKey) return undefined;

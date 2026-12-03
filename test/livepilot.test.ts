@@ -647,3 +647,23 @@ describe("real pump.fun launches", () => {
     expect(((await s.launcher.build("u1", p.launch.id)) as { status: string }).status).toBe("confirmed");
   });
 });
+
+describe("deposits from another wallet", () => {
+  it("makes a Solana Pay link and a transfer to the user's Outcry wallet", async () => {
+    const { u, pilot } = setup();
+    await pilot.createWallet(u.id, true);
+    expect(pilot.status(u.id, true).wallet?.address).toBe(ADDR);
+    const usdc = pilot.depositOffer(u.id, { asset: "usdc", usd: 25 });
+    expect(usdc.link).toBe(`solana:${ADDR}?amount=25&label=Outcry&message=Add+money+to+your+Outcry+wallet&spl-token=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`);
+    const sol = pilot.depositOffer(u.id, { asset: "sol", usd: 50 });
+    expect(sol.amount).toBe(0.25);
+    expect(sol.link).not.toContain("spl-token");
+    const from = "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM";
+    const t = await pilot.depositTx(u.id, { from, asset: "usdc", usd: 25 });
+    const { Transaction } = await import("@solana/web3.js");
+    const tx = Transaction.from(Buffer.from(t.tx, "base64"));
+    expect(tx.feePayer?.toBase58()).toBe(from);
+    expect(tx.instructions).toHaveLength(4); // budget x2, create receiver account if needed, transfer
+    await expect(pilot.depositTx(u.id, { from: ADDR, asset: "sol", usd: 5 })).rejects.toThrow(/Outcry wallet itself/);
+  });
+});

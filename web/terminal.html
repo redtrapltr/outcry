@@ -198,6 +198,10 @@ button,input{font:inherit;color:inherit}
 .lev-x.hot{border-color:#e0414f;color:#c62f3c}.lev-x.hot[aria-pressed="true"]{background:#e0414f;color:#fff;border-color:#e0414f}
 .lev-degen{font-size:12px;line-height:1.45;color:#fff;background:#c62f3c;border-radius:8px;padding:8px 10px;font-weight:600}
 .lev-note{font-size:11px;color:#6b6457}
+.adm-steps{margin:0;padding-left:20px;font-size:13px;line-height:1.6;color:var(--soft)}
+.adm-key{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted);margin-top:8px}.adm-key textarea{font:11px var(--mono);background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px;resize:vertical}
+.fund-open{text-align:center;text-decoration:none;color:#fff;display:block}
+.fund-wqr-row{align-items:center}.fund-wqr-row .meta{font-size:12px}
 .lev-steps{margin:0;padding-left:20px;font:12px/1.6 var(--sans);color:#4a443a}
 .lev-steps li.done{color:#0d8a58}.lev-steps li.done::marker{content:"✓ "}
 .lev-steps li.failed{color:#c62f3c}.lev-steps li.skipped{color:#9a927f;text-decoration:line-through}
@@ -2134,6 +2138,19 @@ async function openCreator(handle) {
     <div class="acts" style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" type="button" data-share>🔗 Copy profile link</button>${own ? '<button class="btn" type="button" data-bio>Edit bio</button>' : ''}<button class="btn" type="button" data-back>← Marketplace</button></div>
     <div style="display:flex;flex-direction:column;gap:12px">${p.agents.length ? p.agents.map(listingCard).join('') : '<p class="meta">No agents listed right now.</p>'}</div>`;
   body.addEventListener('click', async e => {
+    if (e.target.closest('[data-mkkeys]')) {
+      const out = body.querySelector('[data-keys]');
+      try {
+        const k = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+        const pem = (buf, label) => `-----BEGIN ${label}-----\n${btoa(String.fromCharCode(...new Uint8Array(buf))).match(/.{1,64}/g).join('\n')}\n-----END ${label}-----`;
+        const priv = pem(await crypto.subtle.exportKey('pkcs8', k.privateKey), 'PRIVATE KEY');
+        const pub = pem(await crypto.subtle.exportKey('spki', k.publicKey), 'PUBLIC KEY');
+        out.innerHTML = `<label class="adm-key">Public key: send this to Onramper<textarea readonly rows="4">${esc(pub)}</textarea></label><button class="btn btn-sm" type="button" data-cp="pub">Copy public key</button>
+          <label class="adm-key">Private key: paste into Render as ONRAMPER_PRIVATE_KEY, nowhere else. It disappears when you close this.<textarea readonly rows="4">${esc(priv)}</textarea></label><button class="btn btn-sm" type="button" data-cp="priv">Copy private key</button>`;
+        out.querySelectorAll('[data-cp]').forEach(b => b.onclick = async () => { await navigator.clipboard.writeText(b.dataset.cp === 'pub' ? pub : priv); toast('Copied'); });
+      } catch (err) { out.innerHTML = `<p class="meta">This browser can't make Ed25519 keys (${esc(err.message)}). Use an up-to-date Chrome, Edge, Firefox or Safari.</p>`; }
+      return;
+    }
     if (e.target.closest('[data-back]')) { close(); openMarket(); return; }
     if (e.target.closest('[data-share]')) {
       const url = `${location.origin}/creator.html?h=${encodeURIComponent(p.handle)}`;
@@ -2615,6 +2632,15 @@ function holdings(s) {
   const u = (p.tokens || []).find(t => t.symbol === 'USDC');
   return { sol: p.sol || 0, usdc: u ? Number(u.amount) || 0 : 0, solUsd: p.solUsd, sol1: p.sol ? p.solUsd / p.sol : 0 };
 }
+/** A Solana wallet extension in this browser (or the in-app browser of a wallet app). */
+function injectedWallet() {
+  const w = window;
+  if (w.phantom?.solana?.isPhantom) return { name: 'Phantom' };
+  if (w.solflare?.isSolflare) return { name: 'Solflare' };
+  if (w.backpack?.solana || w.backpack?.isBackpack) return { name: 'Backpack' };
+  if (w.solana?.signAndSendTransaction) return { name: 'your wallet' };
+  return null;
+}
 async function openFund(opts = {}) {
   const { body, close } = sheet('Add money');
   let poll = null, start = null, amount = opts.amountUsd || 50, fiat = fiatGuess();
@@ -2674,18 +2700,28 @@ async function openFund(opts = {}) {
     start = start || holdings(s);
     const addr = s.wallet.address;
     const ramp = s.onramp;
+    const wallet = injectedWallet();
+    let wAmt = opts.amountUsd && opts.amountUsd <= 100 ? opts.amountUsd : 25;
     body.innerHTML = `<div class="lw fund">
       <p class="meta" style="margin:0">Money goes straight into <b>your own</b> Solana wallet. Pick whichever is easier for you.</p>
       ${ramp ? `<section class="lw-card">
         <div class="lw-row"><b>💳 Card, Apple Pay or Google Pay</b><span class="lw-pill">Easiest</span></div>
-        <span class="meta">Pay in your currency and receive SOL in a few minutes. The first time, MoonPay checks your ID (about 2 minutes). Their fee is shown before you pay.</span>
+        <span class="meta">${ramp.provider === 'onramper' ? 'Pay in your currency and receive SOL or USDC in a few minutes. Onramper picks the provider with the best price and lightest checks where you live (Revolut, Stripe, MoonPay and others); small first purchases often need only a few details. Fees are shown before you pay.' : 'Pay in your currency and receive SOL in a few minutes. The first time, MoonPay checks your ID (about 2 minutes). Their fee is shown before you pay.'}</span>
         <div class="fund-amts" role="group" aria-label="Amount">${[25, 50, 100, 250].map(a => `<button type="button" class="fund-amt ${a === amount ? 'on' : ''}" data-amt="${a}">${a}</button>`).join('')}<input class="fund-other" type="number" inputmode="numeric" min="20" max="5000" placeholder="Other" aria-label="Other amount"></div>
-        <div class="fund-row"><label class="fund-cur">Currency <select data-fiat>${['usd', 'eur', 'chf', 'gbp'].map(f => `<option value="${f}" ${f === fiat ? 'selected' : ''}>${f.toUpperCase()}</option>`).join('')}</select></label><label class="fund-cur">Receive <select data-asset><option value="sol">SOL</option><option value="usdc">USDC (dollar)</option></select></label></div>
-        <button class="btn btn-primary lw-go" type="button" data-buy>Buy ${FIAT_SIGN[fiat]}${amount} with MoonPay</button>
-        <span class="meta fund-fine">Payment and ID check by MoonPay${ramp.sandbox ? ' · <b>TEST MODE, no real money</b>' : ''}. Outcry never sees your card.</span>
+        <div class="fund-row"><label class="fund-cur">Currency <select data-fiat>${['usd', 'eur', 'chf', 'gbp'].map(f => `<option value="${f}" ${f === fiat ? 'selected' : ''}>${f.toUpperCase()}</option>`).join('')}</select></label><label class="fund-cur">Receive <select data-asset><option value="usdc">USDC (dollar)</option><option value="sol">SOL</option></select></label></div>
+        <button class="btn btn-primary lw-go" type="button" data-buy>Buy ${FIAT_SIGN[fiat]}${amount} with card</button>
+        <span class="meta fund-fine">Payment and checks by ${ramp.provider === 'onramper' ? 'the provider you pick in Onramper' : 'MoonPay'}${ramp.sandbox ? ' · <b>TEST MODE, no real money</b>' : ''}. Outcry never sees your card.</span>
       </section>` : ''}
+      <section class="lw-card" data-wpay>
+        <div class="lw-row"><b>👛 Pay from your crypto wallet</b>${ramp ? '' : '<span class="lw-pill">Fastest</span>'}</div>
+        <span class="meta">Phantom, Solflare or Backpack: approve once and it lands in seconds. No card, no checks.</span>
+        <div class="fund-amts" role="group" aria-label="Amount in dollars">${[10, 25, 50, 100].map(a => `<button type="button" class="fund-amt ${a === wAmt ? 'on' : ''}" data-wamt="${a}">$${a}</button>`).join('')}</div>
+        <div class="fund-row"><label class="fund-cur">Pay in <select data-wasset><option value="usdc">USDC</option><option value="sol">SOL</option></select></label></div>
+        ${wallet ? `<button class="btn btn-primary lw-go" type="button" data-wpaybtn>Pay $${wAmt} with ${esc(wallet.name)}</button>` : `<a class="btn btn-primary lw-go fund-open" data-wlink href="#">Open my wallet app</a>`}
+        <div class="fund-recv fund-wqr-row" ${!wallet && matchMedia('(pointer: coarse)').matches ? 'hidden' : ''}><div class="fund-qr fund-wqr" aria-label="Payment QR code for wallet apps"></div><span class="meta">${wallet ? 'Or scan' : 'On a computer? Scan'} with Phantom or Solflare on your phone: amount and address are filled in.</span></div>
+      </section>
       <section class="lw-card">
-        <div class="lw-row"><b>${ramp ? '↗ ' : ''}Send from an exchange or another wallet</b>${ramp ? '' : '<span class="lw-pill">Easiest</span>'}</div>
+        <div class="lw-row"><b>↗ Send from an exchange</b></div>
         <span class="meta">On Coinbase, Binance, Kraken, Revolut or Phantom: <b>Withdraw / Send → SOL</b>, choose the <b>Solana</b> network, and paste or scan this address.</span>
         <div class="fund-recv"><div class="fund-qr" aria-label="QR code of your wallet address"></div><div class="fund-addr-col"><code class="fund-addr">${esc(addr)}</code><button class="btn btn-sm" type="button" data-copyaddr>Copy address</button></div></div>
         <p class="meta lw-warn">Only use the <b>Solana</b> network. Coins sent on another network (Ethereum, BNB, Base…) can be lost.</p>
@@ -2695,7 +2731,7 @@ async function openFund(opts = {}) {
     import('./qr.js').then(m => m.qrSvg(addr)).then(svg => { const q = body.querySelector('.fund-qr'); if (q) q.innerHTML = svg; }).catch(() => { body.querySelector('.fund-qr')?.remove(); });
     const waiting = () => { const w = body.querySelector('.fund-wait'); if (w) w.hidden = false; watch(); };
     const buyBtn = body.querySelector('[data-buy]');
-    const label = () => { if (buyBtn) buyBtn.textContent = `Buy ${FIAT_SIGN[fiat]}${amount} with MoonPay`; };
+    const label = () => { if (buyBtn) buyBtn.textContent = `Buy ${FIAT_SIGN[fiat]}${amount} with card`; };
     body.querySelectorAll('[data-amt]').forEach(b => b.onclick = () => { amount = Number(b.dataset.amt); body.querySelectorAll('[data-amt]').forEach(x => x.classList.toggle('on', x === b)); body.querySelector('.fund-other').value = ''; label(); });
     const other = body.querySelector('.fund-other');
     if (other) other.oninput = () => { const v = Math.round(Number(other.value)); if (v > 0) { amount = v; body.querySelectorAll('[data-amt]').forEach(x => x.classList.remove('on')); label(); } };
@@ -2703,7 +2739,7 @@ async function openFund(opts = {}) {
     if (buyBtn) buyBtn.onclick = async () => {
       if (amount < 20 || amount > 5000) return toast('Pick an amount between 20 and 5,000');
       const win = window.open('about:blank', '_blank'); // open now so the browser doesn't block it
-      buyBtn.disabled = true; buyBtn.textContent = 'Opening MoonPay…';
+      buyBtn.disabled = true; buyBtn.textContent = 'Opening checkout…';
       try {
         const r = await api(`/api/live/onramp?amount=${amount}&fiat=${fiat}&asset=${body.querySelector('[data-asset]').value}`);
         if (win) win.location.href = r.url; else location.href = r.url;
@@ -2711,6 +2747,32 @@ async function openFund(opts = {}) {
       } catch (e) { win?.close(); toast(e.message); }
       buyBtn.disabled = false; label();
     };
+    // Pay from a crypto wallet: Solana Pay link / QR, or the browser extension.
+    const wasset = () => body.querySelector('[data-wasset]')?.value || 'usdc';
+    const drawWallet = async () => {
+      const b = body.querySelector('[data-wpaybtn]'); if (b) b.textContent = `Pay $${wAmt} with ${wallet.name}`;
+      try {
+        const o = await api(`/api/live/deposit-link?asset=${wasset()}&usd=${wAmt}`);
+        const a = body.querySelector('[data-wlink]'); if (a) a.href = o.link;
+        const svg = await import('./qr.js').then(m => m.qrSvg(o.link));
+        const q = body.querySelector('.fund-wqr'); if (q) q.innerHTML = svg;
+      } catch { body.querySelector('.fund-wqr-row')?.remove(); }
+    };
+    body.querySelectorAll('[data-wamt]').forEach(b => b.onclick = () => { wAmt = Number(b.dataset.wamt); body.querySelectorAll('[data-wamt]').forEach(x => x.classList.toggle('on', x === b)); drawWallet(); });
+    body.querySelector('[data-wasset]').onchange = drawWallet;
+    body.querySelector('[data-wlink]')?.addEventListener('click', waiting);
+    const wpb = body.querySelector('[data-wpaybtn]');
+    if (wpb) wpb.onclick = async () => {
+      wpb.disabled = true; wpb.textContent = `Approve in ${wallet.name}…`;
+      try {
+        const m = await import('./solpay.js');
+        const sig = await m.pay(async (from) => (await api('/api/live/deposit-tx', { method: 'POST', body: { from, asset: wasset(), usd: wAmt } })).tx);
+        toast(`Sent from ${wallet.name}. It lands in a few seconds.`); feed(`Deposit sent from ${wallet.name}`);
+        waiting();
+        wpb.textContent = '✓ Sent'; void sig;
+      } catch (e) { toast(/reject|cancel|denied/i.test(e.message) ? 'Cancelled in your wallet' : e.message); wpb.disabled = false; wpb.textContent = `Pay $${wAmt} with ${wallet.name}`; }
+    };
+    drawWallet();
     body.querySelector('[data-copyaddr]').onclick = async () => { try { await navigator.clipboard.writeText(addr); toast('Address copied'); } catch { prompt('Your wallet address', addr); } waiting(); };
     if (opts.watch) waiting();
   };
@@ -2887,7 +2949,14 @@ async function openAdmin() {
   const load = async () => {
     let list = [], claims = [];
     try { [list, claims] = await Promise.all([api('/api/admin/access'), api('/api/admin/claims')]); } catch (e) { body.innerHTML = `<p class="meta">${esc(e.message)}</p>`; return; }
+    let card = null; try { card = (await api('/api/health')).cardDeposits; } catch {}
+    const cardOn = card && typeof card === 'object';
     body.innerHTML = `<div class="lw">
+      <section class="lw-card"><b>Card payments (Onramper)</b>
+        <span class="meta">${cardOn ? `✓ On through ${esc(card.provider)}${card.sandbox ? ' (test mode)' : ''}.` : 'Off. Three steps to switch it on:'}</span>
+        ${cardOn ? '' : `<ol class="adm-steps"><li>Create a free account at onramper.com and copy your API key (pk_prod_…).</li><li>Tap <b>Make signing keys</b> below. Your browser creates them; Outcry never sees the private one.</li><li>Email the <b>public</b> key to Onramper support (support@onramper.com) to register it. In Render → Environment add <code>ONRAMPER_API_KEY</code> and <code>ONRAMPER_PRIVATE_KEY</code> (the private key, pasted whole).</li></ol>`}
+        <button class="btn" type="button" data-mkkeys>Make signing keys</button><div data-keys></div>
+      </section>
       <section class="lw-card"><b>Reward payouts</b><span class="meta">Send each amount in USDC from your treasury wallet (e.g. Phantom) to the address shown, then paste the transaction signature.</span>
         ${claims.length ? `<div class="lw-list">${claims.map(c => `<div><span><b>${usd(c.usd)}</b> to @${esc(c.handle || '?')}<br><span class="meta">${new Date(c.at).toLocaleString()} · referrals ${usd(c.referralUsd)}${c.rebateUsd > 0.005 ? ` · rebates ${usd(c.rebateUsd)}` : ''}</span><br><button class="linkbtn" type="button" data-copyaddr="${esc(c.address)}">${esc(c.address.slice(0, 6) + '…' + c.address.slice(-6))} · copy</button></span><span class="adm-pay"><input placeholder="Transaction signature" data-sig="${c.id}" aria-label="Transaction signature for ${usd(c.usd)} to @${esc(c.handle || '?')}"><button class="btn btn-sm btn-primary" type="button" data-paid="${c.id}">Mark paid</button></span></div>`).join('')}</div>` : '<span class="meta">No payouts waiting.</span>'}
       </section>

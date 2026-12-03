@@ -60,7 +60,7 @@ export interface HandlerOptions {
   /** Real-money stock leverage (Phoenix), when live trading is configured. */
   stockPerps?: import("../live/stockperps.js").LiveStockPerps;
   /** Card on-ramp (MoonPay) into the user's real wallet. */
-  onramp?: import("../live/onramp.js").MoonPayOnramp;
+  onramp?: import("../live/onramp.js").Onramp;
   /** Real pump.fun launches (PumpPortal + Jito), when live trading is configured. */
   launcher?: import("../live/launch.js").RealLauncher;
   /** Telegram alerts, when a bot is configured. */
@@ -803,6 +803,10 @@ export function createHandlers(app: Outcry, orch: Orchestrator, router: ModelRou
     app.audit.append(`user:${uid}`, "live.onramp_opened", { provider: opts.onramp.provider, amount: q.amount, fiat: q.fiat, asset: q.asset });
     return { url, provider: opts.onramp.provider, address: w.address };
   });
+  // Pay from another wallet (Phantom, Solflare, Backpack): Solana Pay link, or a ready transfer for browser wallets.
+  const depositQ = z.object({ asset: z.enum(["usdc", "sol"]).default("usdc"), usd: z.coerce.number().min(1).max(100_000).default(25) });
+  route("GET", "/api/live/deposit-link", ({ uid, query }) => live().depositOffer(uid, depositQ.parse(query)));
+  route("POST", "/api/live/deposit-tx", ({ uid, body }) => live().depositTx(uid, depositQ.extend({ from: z.string().min(32).max(44) }).parse(body)));
   route("GET", "/api/live/reclaim", ({ uid }) => live().reclaimable(uid));
   route("POST", "/api/live/reclaim", ({ uid }) => live().prepareReclaim(uid, secured(uid)));
   route("POST", "/api/live/withdraw/:id/challenge", async ({ uid, params, meta }) => {

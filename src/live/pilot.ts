@@ -332,6 +332,34 @@ export class LivePilot {
    * Swap one token straight into another, e.g. a pre-IPO token into the company's
    * tokenized public shares after its IPO. Executes like any other quote.
    */
+  /**
+   * "Pay from your wallet app": a Solana Pay link (phones scan / tap it in Phantom,
+   * Solflare, Backpack) and, for browser-extension wallets, a ready transfer from
+   * their address to this user's Outcry wallet. No card, no checks: it's their crypto.
+   */
+  depositOffer(userId: string, req: { asset: "usdc" | "sol"; usd: number }) {
+    const w = this.d.wallets.get(userId);
+    if (!w) throw new Error("Create your real wallet first");
+    const solUsd = this.d.solUsd();
+    if (req.asset === "sol" && !(solUsd > 0)) throw new Error("No SOL price right now, try USDC");
+    const amount = req.asset === "usdc" ? Math.round(req.usd * 100) / 100 : Math.round((req.usd / solUsd) * 1e6) / 1e6;
+    const p = new URLSearchParams({ amount: String(amount), label: "Outcry", message: `Add money to your Outcry wallet` });
+    if (req.asset === "usdc") p.set("spl-token", USDC_MINT);
+    return { to: w.address, asset: req.asset, amount, usd: req.usd, link: `solana:${w.address}?${p.toString()}` };
+  }
+
+  async depositTx(userId: string, req: { from: string; asset: "usdc" | "sol"; usd: number }) {
+    const offer = this.depositOffer(userId, req);
+    checkDestination(req.from);
+    if (req.from === offer.to) throw new Error("That's your Outcry wallet itself: connect the wallet you're paying from");
+    const { blockhash } = await this.d.rpc.latestBlockhash();
+    const tx = req.asset === "usdc"
+      ? buildTokenTransfer({ from: req.from, to: offer.to, mint: USDC_MINT, decimals: 6, amountRaw: BigInt(Math.round(offer.amount * 1e6)), tokenProgram: TOKEN_PROGRAMS[0]!, blockhash })
+      : buildSolTransfer({ from: req.from, to: offer.to, lamports: BigInt(Math.round(offer.amount * 1e9)), blockhash });
+    this.d.audit.append(`user:${userId}`, "live.deposit_from_wallet", { from: req.from, asset: req.asset, amount: offer.amount });
+    return { ...offer, tx };
+  }
+
   async quoteConvert(userId: string, hasPasskey: boolean, req: { fromMint: string; toMint: string; pct?: number }): Promise<Omit<LiveQuote, "transaction" | "requestId" | "userId">> {
     this.must(userId, hasPasskey);
     const w = this.d.wallets.get(userId);

@@ -346,7 +346,7 @@ export async function buildServer(opts: ServerOptions = {}) {
       privateMarkets: privateMarkets.status(),
       earlyRounds: earlyRounds.status(),
       leverage: { real: !!livePerps, maxLeverage: maxLeverageFromEnv(process.env), venue: "Jupiter Perps (SOL, BTC, ETH)", stocks: stockPerps ? { venue: "Phoenix", mode: stockModeFromEnv(process.env), lastError: stockPerps.lastError ?? null } : "off" },
-      cardDeposits: onrampFromEnv(process.env)?.status() ?? "off (set MOONPAY_API_KEY and MOONPAY_SECRET_KEY)",
+      cardDeposits: onrampFromEnv(process.env)?.status() ?? "off (set ONRAMPER_API_KEY and ONRAMPER_PRIVATE_KEY)",
       realLaunches: { configured: !!launcher, pinata: pinataStatus, jito: process.env.JITO_BUNDLE_URL ? "custom" : "default block engine" },
       telegram: telegram ? telegram.status() : "off (set TELEGRAM_BOT_TOKEN and TELEGRAM_BOT_USERNAME)",
       spreadAlerts: spreadAlerts?.lastRun ?? null,
