@@ -200,6 +200,7 @@ button,input{font:inherit;color:inherit}
 .lev-note{font-size:11px;color:#6b6457}
 .adm-steps{margin:0;padding-left:20px;font-size:13px;line-height:1.6;color:var(--soft)}
 .adm-key{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted);margin-top:8px}.adm-key textarea{font:11px var(--mono);background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px;resize:vertical}
+.fund-fee{font-size:12px;line-height:1.45;color:var(--soft)}.fund-fee b{color:var(--text)}
 .fund-open{text-align:center;text-decoration:none;color:#fff;display:block}
 .fund-wqr-row{align-items:center}.fund-wqr-row .meta{font-size:12px}
 .lev-steps{margin:0;padding-left:20px;font:12px/1.6 var(--sans);color:#4a443a}
@@ -2621,7 +2622,7 @@ async function perpPositionsCard(real) {
 // ---------------- add funds: card (MoonPay) or send from an exchange ----------------
 function fiatGuess() {
   const l = (navigator.languages || [navigator.language || 'en-US']).join(' ');
-  if (/-CH\b/i.test(l)) return 'chf';
+  if (/-CH\b/i.test(l)) return 'eur'; // card providers charge more in CHF; EUR is cheaper for Swiss cards
   if (/-GB\b/i.test(l)) return 'gbp';
   if (/\b(de|fr|it|es|nl|pt|fi|el|sk|sl|et|lv|lt|ro|hr)(-[A-Z]{2})?\b/.test(l.split(' ')[0])) return 'eur';
   return 'usd';
@@ -2643,7 +2644,7 @@ function injectedWallet() {
 }
 async function openFund(opts = {}) {
   const { body, close } = sheet('Add money');
-  let poll = null, start = null, amount = opts.amountUsd || 50, fiat = fiatGuess();
+  let poll = null, start = null, amount = Math.max(100, opts.amountUsd || 0), fiat = fiatGuess();
   const stop = () => { if (poll) clearInterval(poll); poll = null; };
   const arrived = (s, got) => {
     stop();
@@ -2707,8 +2708,9 @@ async function openFund(opts = {}) {
       ${ramp ? `<section class="lw-card">
         <div class="lw-row"><b>💳 Card, Apple Pay or Google Pay</b><span class="lw-pill">Easiest</span></div>
         <span class="meta">${ramp.provider === 'onramper' ? 'Pay in your currency and receive SOL or USDC in a few minutes. Onramper picks the provider with the best price and lightest checks where you live (Revolut, Stripe, MoonPay and others); small first purchases often need only a few details. Fees are shown before you pay.' : 'Pay in your currency and receive SOL in a few minutes. The first time, MoonPay checks your ID (about 2 minutes). Their fee is shown before you pay.'}</span>
-        <div class="fund-amts" role="group" aria-label="Amount">${[25, 50, 100, 250].map(a => `<button type="button" class="fund-amt ${a === amount ? 'on' : ''}" data-amt="${a}">${a}</button>`).join('')}<input class="fund-other" type="number" inputmode="numeric" min="20" max="5000" placeholder="Other" aria-label="Other amount"></div>
-        <div class="fund-row"><label class="fund-cur">Currency <select data-fiat>${['usd', 'eur', 'chf', 'gbp'].map(f => `<option value="${f}" ${f === fiat ? 'selected' : ''}>${f.toUpperCase()}</option>`).join('')}</select></label><label class="fund-cur">Receive <select data-asset><option value="usdc">USDC (dollar)</option><option value="sol">SOL</option></select></label></div>
+        <div class="fund-amts" role="group" aria-label="Amount">${[50, 100, 250, 500].map(a => `<button type="button" class="fund-amt ${a === amount ? 'on' : ''}" data-amt="${a}">${a}</button>`).join('')}<input class="fund-other" type="number" inputmode="numeric" min="20" max="5000" placeholder="Other" aria-label="Other amount"></div>
+        <div class="fund-row"><label class="fund-cur">Currency <select data-fiat>${['usd', 'eur', 'gbp'].map(f => `<option value="${f}" ${f === fiat ? 'selected' : ''}>${f.toUpperCase()}</option>`).join('')}</select></label><label class="fund-cur">Receive <select data-asset><option value="usdc">USDC (dollar)</option><option value="sol">SOL</option></select></label></div>
+        <div class="fund-fee" data-fee></div>
         <button class="btn btn-primary lw-go" type="button" data-buy>Buy ${FIAT_SIGN[fiat]}${amount} with card</button>
         <span class="meta fund-fine">Payment and checks by ${ramp.provider === 'onramper' ? 'the provider you pick in Onramper' : 'MoonPay'}${ramp.sandbox ? ' · <b>TEST MODE, no real money</b>' : ''}. Outcry never sees your card.</span>
       </section>` : ''}
@@ -2731,7 +2733,13 @@ async function openFund(opts = {}) {
     import('./qr.js').then(m => m.qrSvg(addr)).then(svg => { const q = body.querySelector('.fund-qr'); if (q) q.innerHTML = svg; }).catch(() => { body.querySelector('.fund-qr')?.remove(); });
     const waiting = () => { const w = body.querySelector('.fund-wait'); if (w) w.hidden = false; watch(); };
     const buyBtn = body.querySelector('[data-buy]');
-    const label = () => { if (buyBtn) buyBtn.textContent = `Buy ${FIAT_SIGN[fiat]}${amount} with card`; };
+    // Card providers charge about 4.5% with a minimum of about 4 in the currency; Outcry adds nothing.
+    const label = () => {
+      if (buyBtn) buyBtn.textContent = `Buy ${FIAT_SIGN[fiat]}${amount} with card`;
+      const fee = Math.max(4, amount * 0.045), f = body.querySelector('[data-fee]');
+      if (f) f.innerHTML = `Card fee about <b>${FIAT_SIGN[fiat]}${fee.toFixed(2)}</b> (${(fee / amount * 100).toFixed(1)}%), charged by ${ramp?.provider === 'onramper' ? 'the provider' : 'MoonPay'}. Outcry adds nothing.${amount < 100 ? ' From 100 the fee is a smaller share.' : ''} Paying from a crypto wallet or an exchange is almost free.`;
+    };
+    label();
     body.querySelectorAll('[data-amt]').forEach(b => b.onclick = () => { amount = Number(b.dataset.amt); body.querySelectorAll('[data-amt]').forEach(x => x.classList.toggle('on', x === b)); body.querySelector('.fund-other').value = ''; label(); });
     const other = body.querySelector('.fund-other');
     if (other) other.oninput = () => { const v = Math.round(Number(other.value)); if (v > 0) { amount = v; body.querySelectorAll('[data-amt]').forEach(x => x.classList.remove('on')); label(); } };

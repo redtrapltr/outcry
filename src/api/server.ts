@@ -409,14 +409,16 @@ export async function buildServer(opts: ServerOptions = {}) {
   };
 
   // Passkeys are bound to the site's origin and host name.
-  const metaOf = (h: Record<string, unknown>): RequestMeta => {
+  const metaOf = (h: Record<string, unknown>, socketIp?: string): RequestMeta => {
+    // The visitor's IP as the proxy saw it (Render sits behind Cloudflare): True-Client-IP, then the first X-Forwarded-For.
+    const ip = String(h["true-client-ip"] ?? String(h["x-forwarded-for"] ?? "").split(",")[0] ?? "").trim() || socketIp || undefined;
     if (process.env.OUTCRY_ORIGIN) {
       const u = new URL(process.env.OUTCRY_ORIGIN);
-      return { origin: u.origin, rpId: u.hostname };
+      return { origin: u.origin, rpId: u.hostname, ...(ip ? { ip } : {}) };
     }
     const host = String(h["x-forwarded-host"] ?? h.host ?? "localhost").split(",")[0]!.trim();
     const proto = String(h["x-forwarded-proto"] ?? (host.startsWith("localhost") || host.startsWith("127.") ? "http" : "https")).split(",")[0]!.trim();
-    return { origin: `${proto}://${host}`, rpId: host.replace(/:\d+$/, "") };
+    return { origin: `${proto}://${host}`, rpId: host.replace(/:\d+$/, ""), ...(ip ? { ip } : {}) };
   };
 
   // Basic abuse guard for public deployments: session creation per IP per hour.
@@ -433,7 +435,7 @@ export async function buildServer(opts: ServerOptions = {}) {
       sessionsByIp.set(ip, { hour, n });
       if (n > maxSessionsPerHour) return reply.code(429).send({ error: "Too many new sessions from this address; try again later" });
     }
-    const res = await api.handle(req.method, req.url, tokenOf(req.headers, req.query), req.body, metaOf(req.headers));
+    const res = await api.handle(req.method, req.url, tokenOf(req.headers, req.query), req.body, metaOf(req.headers, req.ip));
     return reply.code(res.status).send(res.json);
   });
 

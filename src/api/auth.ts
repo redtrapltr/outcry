@@ -32,6 +32,8 @@ export interface RequestMeta {
   origin: string;
   /** e.g. outcry-7yp6.onrender.com */
   rpId: string;
+  /** The visitor's public IP (from the proxy headers), when known. */
+  ip?: string;
 }
 
 const b64u = {

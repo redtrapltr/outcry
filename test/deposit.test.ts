@@ -44,3 +44,28 @@ describe("card deposits through Onramper (Signature V2)", () => {
   });
 });
 
+
+describe("MoonPay IP matching", async () => {
+  const { MoonPayOnramp, canonicalIp } = await import("../src/live/onramp.js");
+  const { createHmac } = await import("node:crypto");
+  it("canonicalizes the visitor's IP the way MoonPay compares it", () => {
+    expect(canonicalIp("203.000.113.042")).toBe("203.0.113.42");
+    expect(canonicalIp("::ffff:203.0.113.42")).toBe("203.0.113.42");
+    expect(canonicalIp("2001:0DB8:0000:0000:0000:0000:0000:0001")).toBe("2001:db8::1");
+    expect(canonicalIp("[2001:db8::1]:443")).toBe("2001:db8::1");
+    expect(canonicalIp("203.0.113.42:5555")).toBe("203.0.113.42");
+    expect(canonicalIp("not an ip")).toBeUndefined();
+  });
+  it("adds the hashed IP inside the signed query (and leaves it out when off)", () => {
+    const m = new MoonPayOnramp({ apiKey: "pk_live_x", secretKey: "sk_live_y" });
+    const url = m.buyUrl({ address: ADDR, asset: "usdc", fiat: "eur", amount: 100, userRef: "u1", ip: "::ffff:203.0.113.42" });
+    const u = new URL(url);
+    expect(u.searchParams.get("allowedIpAddress")).toBe(createHmac("sha256", "sk_live_y").update("203.0.113.42").digest("base64"));
+    expect(u.searchParams.get("currencyCode")).toBe("usdc_sol");
+    const sig = u.searchParams.get("signature")!;
+    const unsigned = url.slice(0, url.indexOf("&signature="));
+    expect(createHmac("sha256", "sk_live_y").update(new URL(unsigned).search).digest("base64")).toBe(sig);
+    const off = new MoonPayOnramp({ apiKey: "pk_live_x", secretKey: "sk_live_y", ipMatch: false });
+    expect(new URL(off.buyUrl({ address: ADDR, asset: "sol", fiat: "usd", amount: 100, userRef: "u1", ip: "203.0.113.42" })).searchParams.has("allowedIpAddress")).toBe(false);
+  });
+});

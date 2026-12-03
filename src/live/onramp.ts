@@ -11,6 +11,7 @@
  * appended URL-encoded as the last parameter `signature`.
  */
 import { createHmac, createPrivateKey, randomUUID, sign } from "node:crypto";
+import { isIP } from "node:net";
 
 export const ONRAMP_FIATS = ["usd", "eur", "chf", "gbp"] as const;
 export type OnrampFiat = (typeof ONRAMP_FIATS)[number];
@@ -21,11 +22,30 @@ export interface MoonPayConfig {
   secretKey: string;
   /** Defaults to sandbox for pk_test keys, production otherwise. */
   baseUrl?: string;
+  /** Bind each link to the visitor's IP (MoonPay requires it to go live). Default on. */
+  ipMatch?: boolean;
 }
 
 export function signMoonPayUrl(url: string, secretKey: string) {
   const sig = createHmac("sha256", secretKey).update(new URL(url).search).digest("base64");
   return `${url}&signature=${encodeURIComponent(sig)}`;
+}
+
+/**
+ * The IP string MoonPay compares against (exact match of the hash): IPv4 without
+ * leading zeros, IPv6 in RFC 5952 form, IPv4-mapped IPv6 unmapped, no port/brackets.
+ */
+export function canonicalIp(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  let ip = raw.trim().replace(/^\[|\](:\d+)?$/g, "");
+  if (/^\d{1,3}(\.\d{1,3}){3}:\d+$/.test(ip)) ip = ip.replace(/:\d+$/, "");
+  const mapped = ip.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i);
+  if (mapped) ip = mapped[1]!;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) ip = ip.split(".").map((p) => String(Number(p))).join(".");
+  const v = isIP(ip);
+  if (v === 4) return ip.split(".").map((p) => String(Number(p))).join(".");
+  if (v === 6) return new URL(`http://[${ip}]/`).hostname.slice(1, -1).toLowerCase();
+  return undefined;
 }
 
 export class MoonPayOnramp {
@@ -41,7 +61,7 @@ export class MoonPayOnramp {
   }
 
   /** A signed checkout link that delivers `asset` to `address`. */
-  buyUrl(o: { address: string; asset: OnrampAsset; fiat: OnrampFiat; amount: number; userRef: string; redirectUrl?: string }) {
+  buyUrl(o: { address: string; asset: OnrampAsset; fiat: OnrampFiat; amount: number; userRef: string; redirectUrl?: string; ip?: string }) {
     const p = new URLSearchParams({
       apiKey: this.cfg.apiKey,
       currencyCode: o.asset === "usdc" ? "usdc_sol" : "sol",
@@ -54,6 +74,9 @@ export class MoonPayOnramp {
       showWalletAddressForm: "false",
     });
     if (o.redirectUrl) p.set("redirectURL", o.redirectUrl);
+    // IP matching (required by MoonPay for live): the link only opens from the visitor's own IP.
+    const ip = this.cfg.ipMatch === false ? undefined : canonicalIp(o.ip);
+    if (ip) p.set("allowedIpAddress", createHmac("sha256", this.cfg.secretKey).update(ip).digest("base64"));
     return signMoonPayUrl(`${this.base}/?${p.toString()}`, this.cfg.secretKey);
   }
 
@@ -110,7 +133,7 @@ export class OnramperOnramp {
     return this.cfg.apiKey.startsWith("pk_test");
   }
 
-  buyUrl(o: { address: string; asset: OnrampAsset; fiat: OnrampFiat; amount: number; userRef: string; redirectUrl?: string }) {
+  buyUrl(o: { address: string; asset: OnrampAsset; fiat: OnrampFiat; amount: number; userRef: string; redirectUrl?: string; ip?: string }) {
     const fields: Record<string, string> = {
       apiKey: this.cfg.apiKey,
       networkWallets: `solana:${o.address}`,
@@ -145,5 +168,5 @@ export function onrampFromEnv(env: NodeJS.ProcessEnv = process.env): Onramp | un
   const apiKey = env.MOONPAY_API_KEY?.trim();
   const secretKey = env.MOONPAY_SECRET_KEY?.trim();
   if (!apiKey || !secretKey) return undefined;
-  return new MoonPayOnramp({ apiKey, secretKey, baseUrl: env.MOONPAY_BASE_URL?.trim() || undefined });
+  return new MoonPayOnramp({ apiKey, secretKey, baseUrl: env.MOONPAY_BASE_URL?.trim() || undefined, ipMatch: env.MOONPAY_IP_MATCH !== "0" });
 }

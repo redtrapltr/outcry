@@ -793,13 +793,13 @@ export function createHandlers(app: Outcry, orch: Orchestrator, router: ModelRou
     return live().prepareWithdrawal(uid, secured(uid), b);
   });
   // Buy SOL/USDC with a card, Apple Pay or Google Pay, delivered straight to the user's own wallet.
-  route("GET", "/api/live/onramp", ({ uid, query }) => {
+  route("GET", "/api/live/onramp", ({ uid, query, meta }) => {
     if (!opts.onramp) throw new HttpError(501, "Card deposits aren't switched on yet. You can still send SOL from any exchange or wallet.");
     const q = z.object({ amount: z.coerce.number().min(20).max(5000).default(50), fiat: z.enum(["usd", "eur", "chf", "gbp"]).default("usd"), asset: z.enum(["sol", "usdc"]).default("sol") }).parse(query);
     const w = live().status(uid, secured(uid)).wallet;
     if (!w) throw new HttpError(409, "Create your real wallet first, then add funds to it.");
     const origin = (process.env.OUTCRY_PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || "").replace(/\/$/, "");
-    const url = opts.onramp.buyUrl({ address: w.address, asset: q.asset, fiat: q.fiat, amount: q.amount, userRef: uid, redirectUrl: origin ? `${origin}/terminal.html?funded=1` : undefined });
+    const url = opts.onramp.buyUrl({ address: w.address, asset: q.asset, fiat: q.fiat, amount: q.amount, userRef: uid, redirectUrl: origin ? `${origin}/terminal.html?funded=1` : undefined, ip: meta.ip });
     app.audit.append(`user:${uid}`, "live.onramp_opened", { provider: opts.onramp.provider, amount: q.amount, fiat: q.fiat, asset: q.asset });
     return { url, provider: opts.onramp.provider, address: w.address };
   });
