@@ -198,6 +198,7 @@ button,input{font:inherit;color:inherit}
 .lev-x.hot{border-color:#e0414f;color:#c62f3c}.lev-x.hot[aria-pressed="true"]{background:#e0414f;color:#fff;border-color:#e0414f}
 .lev-degen{font-size:12px;line-height:1.45;color:#fff;background:#c62f3c;border-radius:8px;padding:8px 10px;font-weight:600}
 .lev-note{font-size:11px;color:#6b6457}
+.adm-more summary{cursor:pointer;font-size:13px;color:var(--soft);margin-top:6px}.adm-more{display:flex;flex-direction:column;gap:8px}
 .adm-steps{margin:0;padding-left:20px;font-size:13px;line-height:1.6;color:var(--soft)}
 .adm-key{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted);margin-top:8px}.adm-key textarea{font:11px var(--mono);background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px;resize:vertical}
 .fund-fee{font-size:12px;line-height:1.45;color:var(--soft)}.fund-fee b{color:var(--text)}
@@ -2960,10 +2961,13 @@ async function openAdmin() {
     let card = null; try { card = (await api('/api/health')).cardDeposits; } catch {}
     const cardOn = card && typeof card === 'object';
     body.innerHTML = `<div class="lw">
-      <section class="lw-card"><b>Card payments (Onramper)</b>
-        <span class="meta">${cardOn ? `✓ On through ${esc(card.provider)}${card.sandbox ? ' (test mode)' : ''}.` : 'Off. Three steps to switch it on:'}</span>
-        ${cardOn ? '' : `<ol class="adm-steps"><li>Create a free account at onramper.com and copy your API key (pk_prod_…).</li><li>Tap <b>Make signing keys</b> below. Your browser creates them; Outcry never sees the private one.</li><li>Email the <b>public</b> key to Onramper support (support@onramper.com) to register it. In Render → Environment add <code>ONRAMPER_API_KEY</code> and <code>ONRAMPER_PRIVATE_KEY</code> (the private key, pasted whole).</li></ol>`}
-        <button class="btn" type="button" data-mkkeys>Make signing keys</button><div data-keys></div>
+      <section class="lw-card"><b>Card payments</b>
+        <span class="meta">${cardOn ? `✓ On through ${esc(card.provider === 'moonpay' ? 'MoonPay' : 'Onramper')}${card.sandbox ? ' (test mode, no real money)' : ''}. Outcry adds no fee.` : 'Off. To switch on card, Apple Pay and Google Pay with MoonPay:'}</span>
+        ${cardOn ? '' : `<ol class="adm-steps"><li>Sign up as a partner at moonpay.com (Business). They review the business first.</li><li>In the MoonPay dashboard, leave the partner / ecosystem fee at 0%.</li><li>Copy the publishable key (pk_live_…) and secret key (sk_live_…).</li><li>In Render → Environment add <code>MOONPAY_API_KEY</code> and <code>MOONPAY_SECRET_KEY</code>, then save.</li></ol>`}
+        <details class="adm-more"><summary>Onramper instead (paid, more providers)</summary>
+          <span class="meta">Onramper keys take over from MoonPay when set: <code>ONRAMPER_API_KEY</code> and <code>ONRAMPER_PRIVATE_KEY</code>. Make the signing keys here and email the public one to support@onramper.com.</span>
+          <button class="btn" type="button" data-mkkeys>Make signing keys</button><div data-keys></div>
+        </details>
       </section>
       <section class="lw-card"><b>Reward payouts</b><span class="meta">Send each amount in USDC from your treasury wallet (e.g. Phantom) to the address shown, then paste the transaction signature.</span>
         ${claims.length ? `<div class="lw-list">${claims.map(c => `<div><span><b>${usd(c.usd)}</b> to @${esc(c.handle || '?')}<br><span class="meta">${new Date(c.at).toLocaleString()} · referrals ${usd(c.referralUsd)}${c.rebateUsd > 0.005 ? ` · rebates ${usd(c.rebateUsd)}` : ''}</span><br><button class="linkbtn" type="button" data-copyaddr="${esc(c.address)}">${esc(c.address.slice(0, 6) + '…' + c.address.slice(-6))} · copy</button></span><span class="adm-pay"><input placeholder="Transaction signature" data-sig="${c.id}" aria-label="Transaction signature for ${usd(c.usd)} to @${esc(c.handle || '?')}"><button class="btn btn-sm btn-primary" type="button" data-paid="${c.id}">Mark paid</button></span></div>`).join('')}</div>` : '<span class="meta">No payouts waiting.</span>'}
