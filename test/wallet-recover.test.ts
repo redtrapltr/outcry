@@ -67,3 +67,31 @@ describe("wallet links can always be found again", () => {
     await expect(tw.relinkByAddress("u3", "Nope1111111111111111111111111111111111111111")).rejects.toThrow(/No Outcry wallet/);
   });
 });
+
+describe("wallet backup (export)", () => {
+  it("server-signed wallets export through Outcry's key; self-custodial ones only with the wallet passkey", async () => {
+    const { tw } = fake({ exists: true });
+    const api = (tw as unknown as { api: Record<string, unknown> }).api;
+    const asked: unknown[] = [];
+    api.exportWallet = async (i: unknown) => (asked.push(i), { exportBundle: "BUNDLE" });
+    api.exportWalletAccount = async (i: unknown) => (asked.push(i), { exportBundle: "KEYBUNDLE" });
+    await tw.ensure("u1");
+    const key = "04" + "ab".repeat(64);
+    expect(await tw.exportWithServerKey("u1", "phrase", key)).toEqual({ exportBundle: "BUNDLE", organizationId: "sub-1" });
+    expect(asked[0]).toMatchObject({ organizationId: "sub-1", walletId: "w-1", targetPublicKey: key });
+    expect((await tw.exportWithServerKey("u1", "key", key)).exportBundle).toBe("KEYBUNDLE");
+    expect(asked[1]).toMatchObject({ address: ADDR });
+    tw.get("u1")!.custody = "passkey";
+    await expect(tw.exportWithServerKey("u1", "phrase", key)).rejects.toThrow(/Only your wallet passkey/);
+    const body = tw.exportBody("u1", "phrase", key);
+    expect(JSON.parse(body)).toMatchObject({ type: "ACTIVITY_TYPE_EXPORT_WALLET", organizationId: "sub-1", parameters: { walletId: "w-1", targetPublicKey: key } });
+    await expect(tw.submitStampedExport("u1", body.replace("w-1", "w-other"), "stamp")).rejects.toThrow(/doesn't match/);
+  });
+
+  it("the browser's one-time key is in the format Turnkey expects", async () => {
+    const { newTargetKey } = await import("../src/browser/backup.js");
+    const k = newTargetKey();
+    expect(k.publicKey).toMatch(/^04[0-9a-f]{128}$/i);
+    expect(k.privateKey).toMatch(/^[0-9a-f]{64}$/i);
+  });
+});

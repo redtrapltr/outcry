@@ -198,6 +198,11 @@ button,input{font:inherit;color:inherit}
 .lev-x.hot{border-color:#e0414f;color:#c62f3c}.lev-x.hot[aria-pressed="true"]{background:#e0414f;color:#fff;border-color:#e0414f}
 .lev-degen{font-size:12px;line-height:1.45;color:#fff;background:#c62f3c;border-radius:8px;padding:8px 10px;font-weight:600}
 .lev-note{font-size:11px;color:#6b6457}
+.bk-acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.bk-out{margin-top:10px;padding:12px;border:1px solid rgba(255,176,32,.35);background:rgba(255,176,32,.06);border-radius:12px}
+.bk-words{display:grid;grid-template-columns:repeat(3,1fr);gap:6px 14px;margin:0;padding-left:22px;font:600 14px var(--mono);color:var(--text)}
+@media (max-width:420px){.bk-words{grid-template-columns:repeat(2,1fr)}}
+.bk-key{display:block;word-break:break-all;font:12px var(--mono);color:var(--text);user-select:all}
 .adm-more summary{cursor:pointer;font-size:13px;color:var(--soft);margin-top:6px}.adm-more{display:flex;flex-direction:column;gap:8px}
 .adm-steps{margin:0;padding-left:20px;font-size:13px;line-height:1.6;color:var(--soft)}
 .adm-key{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted);margin-top:8px}.adm-key textarea{font:11px var(--mono);background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px;resize:vertical}
@@ -2866,10 +2871,44 @@ async function openLive(opts = {}) {
         ${s.tier ? `<div class="wv-set"><div class="lw-row"><span class="wv-set-h">Your fee</span><b>${(s.tier.feeBps / 100).toFixed(2)}% · ${esc(s.tier.name)}</b></div>
           <div class="tier-bar"><i style="width:${s.tier.next ? Math.min(100, s.tier.volume30dUsd / (s.tier.volume30dUsd + s.tier.next.remainingUsd) * 100) : 100}%"></i></div>
           <p class="meta">${usd(s.tier.volume30dUsd)} traded in 30 days${s.tier.next ? `. ${usd(s.tier.next.remainingUsd)} more for ${(s.tier.next.feeBps / 100).toFixed(2)}%` : '. Lowest fee unlocked'}${s.tier.rebateOwedUsd > 0.005 ? `. Rebate earned: ${usd(s.tier.rebateOwedUsd)}` : ''}</p></div>` : ''}
+        <div class="wv-set" data-backup>
+          <span class="wv-set-h">Back up your wallet</span>
+          <p class="meta">Your recovery phrase opens this wallet in Phantom, Solflare or Backpack, even if Outcry ever goes offline. It's shown only on this screen: Outcry's server never sees it.</p>
+          <div class="bk-acts"><button class="btn btn-sm" type="button" data-bk="phrase">Show recovery phrase</button><button class="btn btn-sm" type="button" data-bk="key">Show private key</button></div>
+          <div class="bk-out" hidden></div>
+        </div>
         <div class="wv-set"><div class="lw-row"><span class="wv-set-h">Rewards</span><button class="btn btn-sm" type="button" data-openrewards>Invite friends and cash out</button></div></div>
         <div class="wv-set lw-launches" hidden><span class="wv-set-h">Your launches</span><div class="lw-list"></div></div>
       </section>
     </div>`;
+    // Wallet backup: a one-time key made here; Turnkey encrypts the phrase to it; it's opened only on this screen.
+    body.querySelectorAll('[data-bk]').forEach(b => b.onclick = async () => {
+      const kind = b.dataset.bk, out = body.querySelector('.bk-out');
+      if (!confirm(kind === 'phrase' ? 'Anyone who sees your recovery phrase can take everything in this wallet. Make sure nobody is looking at your screen. Show it now?' : 'Anyone who sees this private key can take everything in this wallet. Make sure nobody is looking at your screen. Show it now?')) return;
+      body.querySelectorAll('[data-bk]').forEach(x => x.disabled = true);
+      try {
+        const m = await import('./backup.js');
+        const k = m.newTargetKey();
+        const st = await api('/api/live/export/start', { method: 'POST', body: { kind, targetPublicKey: k.publicKey } });
+        let fin;
+        if (st.stamp) fin = { id: st.id, stampBody: st.stamp.body, stamp: await tkStamp(st.stamp.body, st.stamp.credentialId) };
+        else { const { startAuthentication } = await webauthn(); fin = { id: st.id, passkeyResponse: await startAuthentication({ optionsJSON: st.approval }) }; }
+        const r = await api('/api/live/export/finish', { method: 'POST', body: fin });
+        const secret = await m.openBundle({ exportBundle: r.exportBundle, organizationId: r.organizationId, privateKey: k.privateKey, kind });
+        const words = kind === 'phrase' ? secret.trim().split(/\s+/) : null;
+        out.hidden = false;
+        out.innerHTML = `${words ? `<ol class="bk-words">${words.map(w => `<li>${esc(w)}</li>`).join('')}</ol>` : `<code class="bk-key">${esc(secret)}</code>`}
+          <p class="meta">${words ? `Write these ${words.length} words down, in order, on paper. In Phantom: <b>Add / Connect wallet → Import recovery phrase</b>. It finds this wallet (${esc(r.address.slice(0, 4))}…${esc(r.address.slice(-4))}).` : `In Phantom: <b>Add / Connect wallet → Import private key</b>. This is the main account (${esc(r.address.slice(0, 4))}…${esc(r.address.slice(-4))}).`} Never share it, never type it into a website, and Outcry support will never ask for it.</p>
+          <div class="bk-acts"><button class="btn btn-sm" type="button" data-bkcopy>Copy</button><button class="btn btn-sm btn-primary" type="button" data-bkhide>Done, hide it</button></div>`;
+        const hide = () => { out.innerHTML = ''; out.hidden = true; body.querySelectorAll('[data-bk]').forEach(x => x.disabled = false); };
+        out.querySelector('[data-bkcopy]').onclick = async () => { await navigator.clipboard.writeText(secret); toast('Copied. Paste it only into your wallet app, then clear your clipboard.'); };
+        out.querySelector('[data-bkhide]').onclick = hide;
+        setTimeout(hide, 3 * 60_000);
+      } catch (e) {
+        toast(/cancel|abort|not allowed/i.test(e.message) ? 'Cancelled' : e.message);
+        body.querySelectorAll('[data-bk]').forEach(x => x.disabled = false);
+      }
+    });
     body.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { tab = b.dataset.tab; body.querySelectorAll('[data-tab]').forEach(x => x.setAttribute('aria-selected', String(x === b))); body.querySelectorAll('[data-pane]').forEach(x => x.hidden = x.dataset.pane !== tab); });
     body.querySelector('[data-trade]').onclick = () => { close(); if (screen && screen !== 'real') setScreen('real', true); $('cmd').focus(); $('cmd').placeholder = 'Say a real trade… e.g. buy $5 of SOL, sell half my MSFTx'; };
     // Real launches: links, and actions for the extra launch wallets.

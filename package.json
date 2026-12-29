@@ -10,7 +10,7 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "demo": "tsx scripts/demo.ts",
-    "build:web": "esbuild src/browser/entry.ts --bundle --format=iife --platform=browser --target=es2020 --minify --outfile=web/outcry-local.js && esbuild node_modules/@simplewebauthn/browser/esm/index.js --bundle --format=esm --platform=browser --target=es2020 --minify --outfile=web/webauthn.js && esbuild node_modules/@turnkey/webauthn-stamper/dist/index.mjs --bundle --format=esm --platform=browser --target=es2020 --minify --outfile=web/turnkey-stamper.js && esbuild src/browser/qr.ts --bundle --format=esm --platform=browser --target=es2020 --minify --outfile=web/qr.js && esbuild src/browser/solpay.ts --bundle --format=esm --platform=browser --target=es2020 --minify --outfile=web/solpay.js"
+    "build:web": "esbuild src/browser/entry.ts --bundle --format=iife --platform=browser --target=es2020 --minify --outfile=web/outcry-local.js && esbuild node_modules/@simplewebauthn/browser/esm/index.js --bundle --format=esm --platform=browser --target=es2020 --minify --outfile=web/webauthn.js && esbuild node_modules/@turnkey/webauthn-stamper/dist/index.mjs --bundle --format=esm --platform=browser --target=es2020 --minify --outfile=web/turnkey-stamper.js && esbuild src/browser/qr.ts --bundle --format=esm --platform=browser --target=es2020 --minify --outfile=web/qr.js && esbuild src/browser/solpay.ts --bundle --format=esm --platform=browser --target=es2020 --minify --outfile=web/solpay.js && esbuild src/browser/backup.ts --bundle --format=esm --platform=browser --target=es2020 --minify --outfile=web/backup.js"
   },
   "engines": {
     "node": ">=20"
@@ -24,6 +24,7 @@
     "@solana/kit": "^8.6.0",
     "@solana/spl-token": "^0.4.15",
     "@solana/web3.js": "^1.99.0",
+    "@turnkey/crypto": "^2.13.2",
     "@turnkey/sdk-server": "^8.6.0",
     "@turnkey/webauthn-stamper": "^0.6.0",
     "bs58": "^6.0.0",

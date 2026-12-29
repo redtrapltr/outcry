@@ -30,6 +30,9 @@ export interface TurnkeyApi {
   createPolicy(input: Record<string, unknown>): Promise<{ policyId: string }>;
   updateRootQuorum(input: { organizationId: string; threshold: number; userIds: string[] }): Promise<unknown>;
   createWalletAccounts(input: { organizationId: string; walletId: string; accounts: Record<string, unknown>[] }): Promise<{ addresses: string[] }>;
+  /** Wallet backup: Turnkey encrypts the phrase / key to the browser's one-time key (HPKE); Outcry never sees it. */
+  exportWallet?(input: { organizationId: string; walletId: string; targetPublicKey: string; language?: string }): Promise<{ walletId?: string; exportBundle: string }>;
+  exportWalletAccount?(input: { organizationId: string; address: string; targetPublicKey: string }): Promise<{ address?: string; exportBundle: string }>;
   /** Read-only lookups used to find a wallet again if Outcry's record of it is lost. */
   getSubOrgIds?(input: { organizationId: string; filterType?: string; filterValue?: string }): Promise<{ organizationIds: string[] }>;
   getWallets?(input: { organizationId: string }): Promise<{ wallets: { walletId: string; walletName: string }[] }>;
@@ -293,6 +296,47 @@ export class TurnkeyWallets {
     const signed = r.activity?.result?.signTransactionResult?.signedTransaction;
     if (!signed) throw new Error(`Turnkey didn't sign (${r.activity?.status ?? "no status"})`);
     return Buffer.from(signed, "hex").toString("base64");
+  }
+
+  /**
+   * Wallet backup. Returns an encrypted bundle only the browser that made `targetPublicKey`
+   * can open (Turnkey HPKE). "phrase": the 12/24-word recovery phrase (Phantom, Solflare,
+   * Backpack import it). "key": the main account's private key.
+   */
+  async exportWithServerKey(userId: string, kind: "phrase" | "key", targetPublicKey: string): Promise<{ exportBundle: string; organizationId: string }> {
+    const w = this.wallets.get(userId);
+    if (!w) throw new Error("No real wallet for this account");
+    if (w.custody === "passkey") throw new Error("Only your wallet passkey can export this wallet");
+    if (kind === "phrase") {
+      if (!this.api.exportWallet) throw new Error("Export isn't available with this Turnkey client");
+      const r = await this.api.exportWallet({ organizationId: w.subOrgId, walletId: w.walletId, targetPublicKey, language: "MNEMONIC_LANGUAGE_ENGLISH" });
+      return { exportBundle: r.exportBundle, organizationId: w.subOrgId };
+    }
+    if (!this.api.exportWalletAccount) throw new Error("Export isn't available with this Turnkey client");
+    const r = await this.api.exportWalletAccount({ organizationId: w.subOrgId, address: w.address, targetPublicKey });
+    return { exportBundle: r.exportBundle, organizationId: w.subOrgId };
+  }
+
+  /** Self-custodial wallets: the exact export request the wallet passkey must stamp. */
+  exportBody(userId: string, kind: "phrase" | "key", targetPublicKey: string): string {
+    const w = this.wallets.get(userId);
+    if (!w) throw new Error("No real wallet for this account");
+    return JSON.stringify(kind === "phrase"
+      ? { type: "ACTIVITY_TYPE_EXPORT_WALLET", timestampMs: String(Date.now()), organizationId: w.subOrgId, parameters: { walletId: w.walletId, targetPublicKey, language: "MNEMONIC_LANGUAGE_ENGLISH" } }
+      : { type: "ACTIVITY_TYPE_EXPORT_WALLET_ACCOUNT", timestampMs: String(Date.now()), organizationId: w.subOrgId, parameters: { address: w.address, targetPublicKey } });
+  }
+
+  /** Relay a passkey-stamped export; returns the encrypted bundle. */
+  async submitStampedExport(userId: string, body: string, stamp: string): Promise<{ exportBundle: string; organizationId: string }> {
+    const w = this.wallets.get(userId);
+    if (!w) throw new Error("No real wallet for this account");
+    const j = JSON.parse(body) as { type?: string; organizationId?: string; parameters?: { walletId?: string; address?: string } };
+    const phrase = j.type === "ACTIVITY_TYPE_EXPORT_WALLET";
+    if (j.organizationId !== w.subOrgId || (phrase ? j.parameters?.walletId !== w.walletId : j.type !== "ACTIVITY_TYPE_EXPORT_WALLET_ACCOUNT" || j.parameters?.address !== w.address)) throw new Error("Request doesn't match this wallet");
+    const r = (await this.stamped(phrase ? "/public/v1/submit/export_wallet" : "/public/v1/submit/export_wallet_account", body, stamp)) as { activity?: { status?: string; result?: { exportWalletResult?: { exportBundle?: string }; exportWalletAccountResult?: { exportBundle?: string } } } };
+    const bundle = phrase ? r.activity?.result?.exportWalletResult?.exportBundle : r.activity?.result?.exportWalletAccountResult?.exportBundle;
+    if (!bundle) throw new Error(`Turnkey didn't export (${r.activity?.status ?? "no status"})`);
+    return { exportBundle: bundle, organizationId: w.subOrgId };
   }
 
   /** A separate account for an agent's real-money trading (created once per agent). */

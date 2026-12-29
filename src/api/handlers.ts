@@ -815,6 +815,41 @@ export function createHandlers(app: Outcry, orch: Orchestrator, router: ModelRou
     app.audit.append(`user:${uid}`, "live.onramp_opened", { provider: opts.onramp.provider, amount: q.amount, fiat: q.fiat, asset: q.asset });
     return { url, provider: opts.onramp.provider, address: w.address };
   });
+  // Wallet backup: the browser makes a one-time key; Turnkey encrypts the phrase / key to it.
+  // The server only relays the encrypted bundle. Needs the account passkey (or the wallet passkey).
+  const exports = new Map<string, { uid: string; kind: "phrase" | "key"; targetPublicKey: string; at: number }>();
+  const exportReq = z.object({ kind: z.enum(["phrase", "key"]), targetPublicKey: z.string().regex(/^04[0-9a-f]{128}$/i, "Bad export key") });
+  route("POST", "/api/live/export/start", async ({ uid, body, meta }) => {
+    const l = live();
+    if (!secured(uid)) throw new HttpError(403, "Secure your account with a passkey first");
+    const w = l.wallets.get(uid);
+    if (!w) throw new HttpError(404, "No real wallet on this account yet");
+    const b = exportReq.parse(body);
+    const id = `exp_${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
+    for (const [k, v] of exports) if (Date.now() - v.at > 5 * 60_000) exports.delete(k);
+    exports.set(id, { uid, kind: b.kind, targetPublicKey: b.targetPublicKey, at: Date.now() });
+    if (w.custody === "passkey") return { id, stamp: { body: l.wallets.exportBody(uid, b.kind, b.targetPublicKey), credentialId: w.credentialId } };
+    return { id, approval: await needAuth().approvalOptions(uid, id, JSON.stringify({ export: b.kind, key: b.targetPublicKey.slice(0, 16) }), meta) };
+  });
+  route("POST", "/api/live/export/finish", async ({ uid, body, meta }) => {
+    const l = live();
+    const b = z.object({ id: z.string().max(60), passkeyResponse: z.unknown(), stampBody: z.string().max(5_000).optional(), stamp: z.string().max(10_000).optional() }).parse(body);
+    const p = exports.get(b.id);
+    if (!p || p.uid !== uid || Date.now() - p.at > 5 * 60_000) throw new HttpError(410, "This backup request expired. Start again.");
+    exports.delete(b.id);
+    let out: { exportBundle: string; organizationId: string };
+    if (l.wallets.get(uid)?.custody === "passkey") {
+      if (!b.stamp || !b.stampBody) throw new HttpError(401, "Confirm with your wallet passkey");
+      if (!b.stampBody.includes(p.targetPublicKey)) throw new HttpError(400, "That request doesn't match this backup");
+      out = await l.wallets.submitStampedExport(uid, b.stampBody, b.stamp);
+    } else {
+      if (!b.passkeyResponse) throw new HttpError(401, "Confirm with your passkey");
+      await needAuth().verifyApproval(uid, b.id, b.passkeyResponse, meta);
+      out = await l.wallets.exportWithServerKey(uid, p.kind, p.targetPublicKey);
+    }
+    app.audit.append(`user:${uid}`, "live.wallet_exported", { kind: p.kind });
+    return { ...out, kind: p.kind, address: l.wallets.get(uid)!.address };
+  });
   // Pay from another wallet (Phantom, Solflare, Backpack): Solana Pay link, or a ready transfer for browser wallets.
   const depositQ = z.object({ asset: z.enum(["usdc", "sol"]).default("usdc"), usd: z.coerce.number().min(1).max(100_000).default(25) });
   route("GET", "/api/live/deposit-link", ({ uid, query }) => live().depositOffer(uid, depositQ.parse(query)));
