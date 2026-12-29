@@ -43,10 +43,10 @@ export class JupiterSwap {
     return this.cfg.baseUrl ?? "https://api.jup.ag/swap/v2";
   }
 
-  async order(p: { inputMint: string; outputMint: string; amount: bigint; taker: string; slippageBps?: number }): Promise<JupOrder> {
+  async order(p: { inputMint: string; outputMint: string; amount: bigint; taker: string; slippageBps?: number; noReferral?: boolean }): Promise<JupOrder> {
     const q = new URLSearchParams({ inputMint: p.inputMint, outputMint: p.outputMint, amount: p.amount.toString(), taker: p.taker });
     if (p.slippageBps !== undefined) q.set("slippageBps", String(p.slippageBps));
-    if (this.cfg.referralAccount && this.cfg.referralFeeBps) {
+    if (this.cfg.referralAccount && this.cfg.referralFeeBps && !p.noReferral) {
       q.set("referralAccount", this.cfg.referralAccount);
       q.set("referralFee", String(this.cfg.referralFeeBps));
     }

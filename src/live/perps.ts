@@ -290,6 +290,8 @@ export interface PerpTicket {
   turnkey?: { body: string; credentialId?: string };
   /** Outcry's fee on this open, paid to the treasury in the same transaction (included in feeUsd). */
   outcryFeeUsd?: number;
+  /** The part of it sent straight to the WOODENG buyback wallet. */
+  buybackFeeUsd?: number;
   used?: boolean;
   tx: string;
 }
@@ -325,9 +327,9 @@ export class LivePerps {
       trades: Map<string, PerpTrade[]>;
       maxLeverage: number;
       notify?: (userId: string, text: string) => void;
-      onVolume?: (userId: string, usd: number, outcryFeeUsd?: number) => void;
+      onVolume?: (userId: string, usd: number, fee?: { usd: number; buybackPaid: boolean }) => void;
       /** Outcry's fee on opens (off when unset). */
-      fee?: PerpsFeeConfig & { resolveAlt: (table: string) => Promise<string[]> };
+      fee?: PerpsFeeConfig & { resolveAlt: (table: string) => Promise<string[]>; buybackWallet?: () => string | null; buybackShare?: number };
       /** Fallback broadcast if Jupiter won't relay a transaction that carries the fee. */
       rpc?: { send(base64Tx: string): Promise<string> };
     },
@@ -429,17 +431,25 @@ export class LivePerps {
     // Never sign something that doesn't match what the user asked for.
     if (!r.serializedTxBase64 || !(sizeUsd > 0) || Math.abs(sizeUsd - expected) / expected > 0.15) throw new Error("Jupiter's quote didn't match this order, so nothing was prepared. Try again.");
     // Outcry's fee rides in the same transaction, so there's still one approval.
-    let tx = r.serializedTxBase64, outcryFeeUsd: number | undefined;
+    let tx = r.serializedTxBase64, outcryFeeUsd: number | undefined, buybackFeeUsd: number | undefined;
     if (this.d.fee && ourFee >= 0.01) {
-      const amountRaw = payAsset === "USDC" ? BigInt(Math.round(ourFee * 1e6)) : BigInt(Math.round((ourFee / solPrice) * 1e9));
-      const withFee = await appendFee(tx, { payer: address, treasury: this.d.fee.treasury, asset: payAsset, amountRaw, resolveAlt: this.d.fee.resolveAlt }).catch(() => null);
+      // Crypto fees: half goes straight to the buyback wallet; the rest (referrer + team) to the treasury.
+      const bbWallet = this.d.fee.buybackWallet?.() ?? null, bbShare = bbWallet ? (this.d.fee.buybackShare ?? 0.5) : 0;
+      const raw = (usd: number) => (payAsset === "USDC" ? BigInt(Math.round(usd * 1e6)) : BigInt(Math.round((usd / solPrice) * 1e9)));
+      const fee = { payer: address, asset: payAsset, resolveAlt: this.d.fee.resolveAlt };
+      let withFee = await appendFee(tx, { ...fee, treasury: this.d.fee.treasury, amountRaw: raw(ourFee * (1 - bbShare)) }).catch(() => null);
+      if (withFee && bbShare > 0) {
+        const both = await appendFee(withFee, { ...fee, treasury: bbWallet!, amountRaw: raw(ourFee * bbShare) }).catch(() => null);
+        if (both) { withFee = both; buybackFeeUsd = Math.round(ourFee * bbShare * 100) / 100; }
+        else { withFee = await appendFee(tx, { ...fee, treasury: this.d.fee.treasury, amountRaw: raw(ourFee) }).catch(() => null); }
+      }
       if (withFee) { tx = withFee; outcryFeeUsd = Math.round(ourFee * 100) / 100; }
       else this.d.audit.append(`user:${userId}`, "live.perp_fee_skipped", { asset: req.asset, feeUsd: ourFee });
     }
     return {
       userId, kind: "open", asset: req.asset, side: req.side, leverage: Number(q.leverage) || req.leverage, sizeUsd, collateralUsd: req.collateralUsd,
       payAsset, payAmount, entryPriceUsd: micro(q.averagePriceUsd) || price, liquidationPriceUsd: micro(q.liquidationPriceUsd),
-      feeUsd: micro(q.openFeeUsd) + micro(q.priceImpactFeeUsd) + (outcryFeeUsd ?? 0), ...(outcryFeeUsd ? { outcryFeeUsd } : {}), ...(req.tp !== undefined ? { tp: req.tp } : {}), ...(req.sl !== undefined ? { sl: req.sl } : {}),
+      feeUsd: micro(q.openFeeUsd) + micro(q.priceImpactFeeUsd) + (outcryFeeUsd ?? 0), ...(outcryFeeUsd ? { outcryFeeUsd } : {}), ...(buybackFeeUsd ? { buybackFeeUsd } : {}), ...(req.tp !== undefined ? { tp: req.tp } : {}), ...(req.sl !== undefined ? { sl: req.sl } : {}),
       positionPubkey: r.positionPubkey, tx,
     };
   }
@@ -523,7 +533,8 @@ export class LivePerps {
   private async broadcast(userId: string, t: PerpTicket, signWith: string | undefined, approval: string, stamp?: string): Promise<PerpTrade> {
     const trade: PerpTrade = { id: newId("pt"), at: nowIso(), kind: t.kind, asset: t.asset, side: t.side, sizeUsd: t.sizeUsd, collateralUsd: t.collateralUsd, leverage: t.leverage, ...(t.pnlUsd !== undefined ? { pnlUsd: t.pnlUsd } : {}), status: "failed" };
     try {
-      const fee = t.outcryFeeUsd && this.d.fee ? [this.d.fee.treasury, treasuryUsdcAccount(this.d.fee.treasury)] : undefined;
+      const bb = t.buybackFeeUsd ? this.d.fee?.buybackWallet?.() : null;
+      const fee = t.outcryFeeUsd && this.d.fee ? [this.d.fee.treasury, treasuryUsdcAccount(this.d.fee.treasury), ...(bb ? [bb, treasuryUsdcAccount(bb)] : [])] : undefined;
       const check = { purpose: signWith ? "agent perps" : "perps", ...(fee ? { allowTo: fee } : {}) };
       const signed = t.turnkey ? await this.d.wallets.submitStampedSign(userId, t.turnkey.body, stamp!, check) : await this.d.wallets.signSolana(userId, t.tx, signWith, check);
       const action = t.kind === "open" ? "increase-position" : "decrease-position";
@@ -538,10 +549,10 @@ export class LivePerps {
     } catch (e) {
       trade.error = (e as Error).message.slice(0, 300);
     }
+    if (trade.status === "sent" && t.kind === "open") this.d.onVolume?.(userId, t.collateralUsd, t.outcryFeeUsd ? { usd: t.outcryFeeUsd, buybackPaid: !!t.buybackFeeUsd } : undefined);
     if (!signWith) {
       const list = [...(this.d.trades.get(userId) ?? []), trade].slice(-300);
       this.d.trades.set(userId, list);
-      if (trade.status === "sent" && t.kind === "open") this.d.onVolume?.(userId, t.collateralUsd, t.outcryFeeUsd);
       const what = `${t.kind === "open" ? "OPENED" : "CLOSED"} ${t.asset} ${t.side.toUpperCase()} ${t.leverage.toFixed(1)}x · $${t.sizeUsd.toFixed(2)}`;
       this.d.notify?.(userId, trade.status === "sent" ? `✅ ${what}${trade.signature ? `\nhttps://solscan.io/tx/${trade.signature}` : ""}` : `⚠️ ${what} failed: ${trade.error ?? "unknown"}`);
     }

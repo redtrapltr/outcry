@@ -3,7 +3,10 @@
  *  - Volume tiers: the more you trade in 30 days, the lower your effective fee.
  *    Jupiter's referral fee can't go below 0.5%, so every trade pays 0.5% and the
  *    difference to your tier is credited back as a rebate.
- *  - Referrals: whoever brought you in earns a share of Outcry's fee on your real trades.
+ *  - Referrals: whoever brought you in earns half of Outcry's fee on your real trades.
+ *  - Revenue split (of what Outcry keeps after Jupiter's cut and the user's rebate):
+ *      crypto trades: 50% referrer (if any), 50% WOODENG buyback; a fee with no referrer: 50% team, 50% buyback
+ *      stock trades:  50% referrer (if any), 50% team;            a fee with no referrer: 100% team
  *  - Live-access waitlist: users request real-money access; admins approve.
  */
 import { nowIso } from "../core/infra.js";
@@ -21,7 +24,17 @@ export const TIERS: Tier[] = [
   { name: "Whale", minVolumeUsd: 100_000, feeBps: 30 },
 ];
 /** Share of Outcry's fee paid to the referrer (of the fee net of the user's rebate). */
-export const REFERRAL_SHARE = 0.2;
+export const REFERRAL_SHARE = 0.5;
+/** Share of Outcry's fee on crypto trades that buys back WOODENG. */
+export const BUYBACK_SHARE = 0.5;
+export type FeeKind = "crypto" | "stocks";
+
+/** How one fee (USD Outcry keeps) is divided. */
+export function splitFee(netUsd: number, kind: FeeKind, referred: boolean) {
+  const referrerUsd = referred ? netUsd * REFERRAL_SHARE : 0;
+  const buybackUsd = kind === "crypto" ? netUsd * BUYBACK_SHARE : 0;
+  return { referrerUsd, buybackUsd, teamUsd: Math.max(0, netUsd - referrerUsd - buybackUsd) };
+}
 const DAY = 86_400_000;
 
 export type PlanId = "free" | "pro" | "sniper";
@@ -91,6 +104,8 @@ export class Growth {
   readonly spreadAlerts = new Map<string, { minPct: number; sizeUsd: number; since: string }>();
   /** Everything a referrer has ever earned (referralRewards is what's still unclaimed). */
   readonly lifetimeRewards = new Map<string, number>();
+  /** Revenue ledger (USD): what's owed to the WOODENG buyback and what the team keeps. */
+  readonly revenue = { buybackOwedUsd: 0, buybackFundedUsd: 0, teamUsd: 0, referrersUsd: 0, cryptoFeesUsd: 0, stockFeesUsd: 0 };
   /** Cash-out requests for rewards (referrals + fee rebates), paid by an admin to the user's Outcry wallet. */
   readonly rewardClaims = new Map<string, RewardClaim>();
   /** Leverage: paper positions (open / closed) and real Jupiter Perps orders, per user. */
@@ -156,7 +171,7 @@ export class Growth {
    * Record a filled real trade. `chargedBps` is what was actually charged on-chain
    * (0 when the referral fee wasn't applied).
    */
-  recordTrade(userId: string, usd: number, chargedBps: number, now = Date.now()) {
+  recordTrade(userId: string, usd: number, chargedBps: number, now = Date.now(), kind: FeeKind = "crypto") {
     if (!(usd > 0)) return { rebateUsd: 0, referralUsd: 0 };
     const tier = this.tierFor(userId, now);
     const l = this.volume.get(userId) ?? [];
@@ -166,31 +181,47 @@ export class Growth {
     if (chargedBps > 0) {
       rebateUsd = (usd * Math.max(0, chargedBps - tier.feeBps)) / 10_000;
       if (rebateUsd > 0) this.rebates.set(userId, (this.rebates.get(userId) ?? 0) + rebateUsd);
-      const ref = this.referredBy.get(userId);
-      if (ref) {
-        // Jupiter keeps 20% of the referral fee; the referrer gets a share of what Outcry keeps after the rebate.
-        const outcryNet = (usd * chargedBps) / 10_000 * 0.8 - rebateUsd;
-        referralUsd = Math.max(0, outcryNet * REFERRAL_SHARE);
-        if (referralUsd > 0) {
-          this.referralRewards.set(ref, (this.referralRewards.get(ref) ?? 0) + referralUsd);
-          this.lifetimeRewards.set(ref, (this.lifetimeRewards.get(ref) ?? 0) + referralUsd);
-        }
-      }
+      // Jupiter keeps 20% of the referral fee; the split is of what Outcry keeps after the rebate.
+      const outcryNet = Math.max(0, (usd * chargedBps) / 10_000 * 0.8 - rebateUsd);
+      referralUsd = this.split(userId, outcryNet, kind).referrerUsd;
     }
     return { rebateUsd, referralUsd };
+  }
+
+  /** Divide a fee Outcry kept between the referrer, the buyback and the team. */
+  private split(userId: string, netUsd: number, kind: FeeKind, buybackPaidDirectly = false) {
+    const ref = this.referredBy.get(userId);
+    const s = splitFee(netUsd, kind, !!ref);
+    if (ref && s.referrerUsd > 0) {
+      this.referralRewards.set(ref, (this.referralRewards.get(ref) ?? 0) + s.referrerUsd);
+      this.lifetimeRewards.set(ref, (this.lifetimeRewards.get(ref) ?? 0) + s.referrerUsd);
+    }
+    const r = this.revenue;
+    r.referrersUsd += s.referrerUsd;
+    r.teamUsd += s.teamUsd;
+    r.buybackOwedUsd += s.buybackUsd;
+    if (buybackPaidDirectly) r.buybackFundedUsd += s.buybackUsd;
+    if (kind === "crypto") r.cryptoFeesUsd += netUsd; else r.stockFeesUsd += netUsd;
+    return s;
   }
 
   /**
    * A fee Outcry collected in full (leverage: its perps fee or Phoenix builder fee, no
    * Jupiter cut): the referrer gets REFERRAL_SHARE of it.
    */
-  creditFee(userId: string, feeUsd: number) {
-    const ref = this.referredBy.get(userId);
-    if (!ref || !(feeUsd > 0)) return 0;
-    const r = feeUsd * REFERRAL_SHARE;
-    this.referralRewards.set(ref, (this.referralRewards.get(ref) ?? 0) + r);
-    this.lifetimeRewards.set(ref, (this.lifetimeRewards.get(ref) ?? 0) + r);
-    return r;
+  creditFee(userId: string, feeUsd: number, kind: FeeKind = "crypto", buybackPaidDirectly = false) {
+    if (!(feeUsd > 0)) return 0;
+    return this.split(userId, feeUsd, kind, buybackPaidDirectly).referrerUsd;
+  }
+
+  /** Admin sent money to the buyback wallet by hand (for swap fees collected by Jupiter's referral account). */
+  recordBuybackFunding(usd: number) {
+    if (usd > 0) this.revenue.buybackFundedUsd += usd;
+  }
+
+  /** Who referred this user, if anyone (perps sends the buyback share straight to the buyback wallet). */
+  isReferred(userId: string) {
+    return this.referredBy.has(userId);
   }
 
   /** A new user arrived through `referrerId`'s link (once; no self-referral). */

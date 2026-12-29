@@ -65,6 +65,8 @@ export function restore(holders: Record<string, Holder>, data: Record<string, Re
         for (const [k, v] of val) cur.set(k, v);
       } else if (Array.isArray(cur) && Array.isArray(val)) {
         cur.splice(0, cur.length, ...val);
+      } else if (cur && val && typeof cur === "object" && typeof val === "object" && Object.getPrototypeOf(cur) === Object.prototype) {
+        Object.assign(cur, val); // plain records: keep keys added since the save
       } else {
         o[f] = val;
       }

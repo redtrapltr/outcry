@@ -78,6 +78,8 @@ export interface PilotDeps {
   notify?: (userId: string, text: string) => void;
   /** Volume tiers, referrals and the live-access waitlist. */
   growth?: import("./growth.js").Growth;
+  /** Tokenized stocks (xStocks / Ondo): their fees split 50% referrer / 50% team, no buyback. */
+  isStockMint?: (mint: string) => boolean;
   /** Mint address for a symbol the market knows (tokenized stocks, tracked memes). */
   resolveMint?: (symbol: string) => string | undefined;
   /** Symbol and USD price for mints (Jupiter token search). */
@@ -516,7 +518,8 @@ export class LivePilot {
           t.received = `${(Number(r.totalOutputAmount) * dec).toPrecision(6)} ${q.receiveAsset}`;
         }
         if (r.signature) t.costs = await this.costsOf(r.signature, userId, q).catch(() => undefined);
-        this.d.growth?.recordTrade(userId, q.usd, q.outcryFeeBps);
+        const stock = !!this.d.isStockMint && (this.d.isStockMint(q.inputMint) || this.d.isStockMint(q.outputMint));
+        this.d.growth?.recordTrade(userId, q.usd, q.outcryFeeBps, Date.now(), stock ? "stocks" : "crypto");
       } else {
         t.error = r.error ?? `Jupiter code ${r.code}`;
       }

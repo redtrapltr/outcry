@@ -61,7 +61,7 @@ export class MoonPayOnramp {
   }
 
   /** A signed checkout link that delivers `asset` to `address`. */
-  buyUrl(o: { address: string; asset: OnrampAsset; fiat: OnrampFiat; amount: number; userRef: string; redirectUrl?: string; ip?: string }) {
+  buyUrl(o: { address: string; asset: OnrampAsset; fiat: OnrampFiat; amount: number; userRef: string; redirectUrl?: string; ip?: string; method?: "card" | "bank" }) {
     const p = new URLSearchParams({
       apiKey: this.cfg.apiKey,
       currencyCode: o.asset === "usdc" ? "usdc_sol" : "sol",
@@ -74,6 +74,8 @@ export class MoonPayOnramp {
       showWalletAddressForm: "false",
     });
     if (o.redirectUrl) p.set("redirectURL", o.redirectUrl);
+    // Bank transfer (about 1%, 1-3 business days): SEPA for EUR/CHF, Faster Payments for GBP, ACH for USD.
+    if (o.method === "bank") p.set("paymentMethod", o.fiat === "gbp" ? "gbp_bank_transfer" : o.fiat === "usd" ? "ach_bank_transfer" : "sepa_bank_transfer");
     // IP matching (required by MoonPay for live): the link only opens from the visitor's own IP.
     const ip = this.cfg.ipMatch === false ? undefined : canonicalIp(o.ip);
     if (ip) p.set("allowedIpAddress", createHmac("sha256", this.cfg.secretKey).update(ip).digest("base64"));
@@ -133,7 +135,7 @@ export class OnramperOnramp {
     return this.cfg.apiKey.startsWith("pk_test");
   }
 
-  buyUrl(o: { address: string; asset: OnrampAsset; fiat: OnrampFiat; amount: number; userRef: string; redirectUrl?: string; ip?: string }) {
+  buyUrl(o: { address: string; asset: OnrampAsset; fiat: OnrampFiat; amount: number; userRef: string; redirectUrl?: string; ip?: string; method?: "card" | "bank" }) {
     const fields: Record<string, string> = {
       apiKey: this.cfg.apiKey,
       networkWallets: `solana:${o.address}`,
@@ -220,7 +222,7 @@ export class CoinbaseOnramp {
     return !!this.cfg.sandbox;
   }
 
-  async buyUrl(o: { address: string; asset: OnrampAsset; fiat: OnrampFiat; amount: number; userRef: string; redirectUrl?: string; ip?: string }) {
+  async buyUrl(o: { address: string; asset: OnrampAsset; fiat: OnrampFiat; amount: number; userRef: string; redirectUrl?: string; ip?: string; method?: "card" | "bank" }) {
     const host = this.cfg.host ?? "api.cdp.coinbase.com", path = "/platform/v2/onramp/sessions";
     const ip = canonicalIp(o.ip);
     const body = {

@@ -61,6 +61,8 @@ export interface HandlerOptions {
   stockPerps?: import("../live/stockperps.js").LiveStockPerps;
   /** Card on-ramp (MoonPay) into the user's real wallet. */
   onramp?: import("../live/onramp.js").AnyOnramp;
+  /** WOODENG buyback (Outcry's share of crypto fees), when switched on. */
+  buyback?: import("../live/buyback.js").Buyback;
   /** Every configured card provider, cheapest first (overrides `onramp`). */
   onramps?: import("../live/onramp.js").AnyOnramp[];
   /** Real pump.fun launches (PumpPortal + Jito), when live trading is configured. */
@@ -701,6 +703,31 @@ export function createHandlers(app: Outcry, orch: Orchestrator, router: ModelRou
   });
   route("GET", "/api/early", async () => ({ rounds: opts.earlyRounds ? await opts.earlyRounds.list() : [] }));
   // Admin: re-link a real wallet to an account (e.g. the account was recreated). Read-only on Turnkey; audited.
+  // --- WOODENG buyback and the revenue split ---------------------------------
+  // Public: anyone can check what the buyback has bought (and the wallet on-chain).
+  route("GET", "/api/buyback", () => ({
+    on: !!opts.buyback,
+    split: { cryptoFees: "50% referrer (or team if nobody referred the trader), 50% WOODENG buyback", stockFees: "50% referrer, 50% team (100% team if nobody referred the trader)" },
+    ...(opts.buyback ? opts.buyback.stats() : { mint: null, wallet: null }),
+  }), false);
+  route("GET", "/api/admin/revenue", ({ uid }) => {
+    if (!isAdmin(uid)) throw new HttpError(403, "Admins only");
+    const r = app.growth.revenue;
+    return { ...r, buybackToSendUsd: Math.max(0, r.buybackOwedUsd - r.buybackFundedUsd), buyback: opts.buyback?.stats() ?? null };
+  });
+  route("POST", "/api/admin/buyback/funded", ({ uid, body }) => {
+    if (!isAdmin(uid)) throw new HttpError(403, "Admins only");
+    const b = z.object({ usd: z.number().positive().max(1_000_000) }).parse(body);
+    app.growth.recordBuybackFunding(b.usd);
+    app.audit.append(`user:${uid}`, "admin.buyback_funded", { usd: b.usd });
+    return app.growth.revenue;
+  });
+  route("POST", "/api/admin/buyback/run", async ({ uid }) => {
+    if (!isAdmin(uid)) throw new HttpError(403, "Admins only");
+    if (!opts.buyback) throw new HttpError(501, "The buyback is off (set OUTCRY_BUYBACK=on)");
+    const buy = await opts.buyback.run();
+    return { buy, stats: opts.buyback.stats() };
+  });
   route("POST", "/api/admin/wallets/relink", async ({ uid, body }) => {
     if (!isAdmin(uid)) throw new HttpError(403, "Admins only");
     if (!opts.live) throw new HttpError(501, "Live trading isn't set up on this server");
@@ -810,7 +837,7 @@ export function createHandlers(app: Outcry, orch: Orchestrator, router: ModelRou
   // Buy SOL/USDC with a card, Apple Pay or Google Pay, delivered straight to the user's own wallet.
   route("GET", "/api/live/onramp", async ({ uid, query, meta }) => {
     if (!ramps().length) throw new HttpError(501, "Card deposits aren't switched on yet. You can still send SOL from any exchange or wallet.");
-    const q = z.object({ amount: z.coerce.number().min(5).max(5000).default(25), fiat: z.enum(["usd", "eur", "chf", "gbp"]).default("usd"), asset: z.enum(["sol", "usdc"]).default("sol"), provider: z.string().optional() }).parse(query);
+    const q = z.object({ amount: z.coerce.number().min(5).max(5000).default(25), fiat: z.enum(["usd", "eur", "chf", "gbp"]).default("usd"), asset: z.enum(["sol", "usdc"]).default("sol"), provider: z.string().optional(), method: z.enum(["card", "bank"]).default("card") }).parse(query);
     const ramp = ramps().find((r) => r.provider === q.provider) ?? ramps()[0]!;
     // MoonPay and Onramper need at least 20; Coinbase takes smaller amounts.
     if (ramp.provider !== "coinbase" && q.amount < 20) throw new HttpError(400, `${ramp.provider === "moonpay" ? "MoonPay" : "Card"} purchases start at 20`);
@@ -819,11 +846,11 @@ export function createHandlers(app: Outcry, orch: Orchestrator, router: ModelRou
     const origin = (process.env.OUTCRY_PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || "").replace(/\/$/, "");
     let url: string;
     try {
-      url = await ramp.buyUrl({ address: w.address, asset: q.asset, fiat: q.fiat, amount: q.amount, userRef: uid, redirectUrl: origin ? `${origin}/terminal.html?funded=1` : undefined, ip: meta.ip });
+      url = await ramp.buyUrl({ address: w.address, asset: q.asset, fiat: q.fiat, amount: q.amount, userRef: uid, redirectUrl: origin ? `${origin}/terminal.html?funded=1` : undefined, ip: meta.ip, method: q.method });
     } catch (e) {
       throw new HttpError(502, (e as Error).message);
     }
-    app.audit.append(`user:${uid}`, "live.onramp_opened", { provider: ramp.provider, amount: q.amount, fiat: q.fiat, asset: q.asset });
+    app.audit.append(`user:${uid}`, "live.onramp_opened", { provider: ramp.provider, amount: q.amount, fiat: q.fiat, asset: q.asset, method: q.method });
     return { url, provider: ramp.provider, address: w.address };
   });
   // Wallet backup: the browser makes a one-time key; Turnkey encrypts the phrase / key to it.

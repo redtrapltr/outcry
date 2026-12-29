@@ -423,8 +423,8 @@ describe("growth: tiers, rebates, referrals, waitlist", () => {
     expect(g.setReferrer("b", "a")).toBe(true);
     expect(g.setReferrer("b", "c")).toBe(false);
     expect(g.setReferrer("a", "a")).toBe(false);
-    const rb = g.recordTrade("b", 100, 50); // fee $0.50, Outcry keeps 80% = $0.40, referrer 20% = $0.08
-    expect(rb.referralUsd).toBeCloseTo(0.08, 6);
+    const rb = g.recordTrade("b", 100, 50); // fee $0.50, Outcry keeps 80% = $0.40, referrer 50% = $0.20
+    expect(rb.referralUsd).toBeCloseTo(0.2, 6);
     expect(g.referralStats("a")).toMatchObject({ invited: 1 });
 
     // Waitlist: approval makes a non-allowlisted user eligible.

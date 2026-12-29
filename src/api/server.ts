@@ -8,6 +8,8 @@
  * passkey (auth.ts); once secured, every ticket needs a passkey assertion.
  * State is saved to Postgres (DATABASE_URL) or a file (OUTCRY_STATE_FILE).
  */
+import { Buyback, buybackFromEnv } from "../live/buyback.js";
+import { BUYBACK_SHARE } from "../live/growth.js";
 import { USDC_MINT, agentLeverageFromEnv, perpsFeeFromEnv, phoenixBuilderFromEnv } from "../live/fees.js";
 import { guardModeFromEnv } from "../wallet/txguard.js";
 import { configureJupiter, jupGet, jupiterStatus } from "../data/jupiter-http.js";
@@ -210,6 +212,7 @@ export async function buildServer(opts: ServerOptions = {}) {
         solUsd: () => { try { return app.market.priceUsd("SOL"); } catch { return 0; } },
         tokenInfo: jupiterTokenInfo,
         growth: app.growth,
+        isStockMint: (mint) => app.market.listStocks().some((s) => app.market.asset(s.symbol)?.address === mint),
         notify: (uid, text) => void telegram?.notify(uid, text),
         onAgentFunding: (uid, agentId, deltaSol) => {
           try { app.agents.adjustRealFunding(uid, agentId, deltaSol); } catch { /* agent deleted */ }
@@ -284,6 +287,25 @@ export async function buildServer(opts: ServerOptions = {}) {
       },
     };
   }
+  // WOODENG buyback: Outcry's share of crypto fees buys WOODENG from a dedicated wallet.
+  const bbCfg = buybackFromEnv(process.env);
+  const buyback = livePilot && turnkey && bbCfg.on
+    ? new Buyback({
+        wallets: turnkey,
+        jupiter: livePilot.jupiter,
+        rpc: (() => { const r = new SolanaRpc(rpcUrl ?? "https://api.mainnet-beta.solana.com"); return { tokens: (a: string) => r.tokens(a), balance: (a: string) => r.solBalance(a), accountOwner: (a: string) => r.accountOwner(a) }; })(),
+        audit: app.audit,
+        solPrice: () => { try { return app.market.priceUsd("SOL"); } catch { return 0; } },
+        ledger: () => app.growth.revenue,
+        mint: bbCfg.mint,
+        chunkUsd: bbCfg.chunkUsd,
+      })
+    : undefined;
+  if (buyback && !opts.app && !process.env.VITEST) {
+    // Make the wallet early (perps fees need its address), then buy every 15 minutes.
+    setTimeout(() => void buyback.address().catch((e) => console.error("[outcry] buyback wallet", (e as Error).message)), 30_000);
+    setInterval(() => void buyback.run(), 15 * 60_000).unref?.();
+  }
   // Leverage with real money: Jupiter Perps, signed by the same wallet.
   const perpsFee = perpsFeeFromEnv(process.env);
   const perpsRpc = new SolanaRpc(rpcUrl ?? "https://api.mainnet-beta.solana.com");
@@ -297,9 +319,9 @@ export async function buildServer(opts: ServerOptions = {}) {
         price: (a) => { try { return app.market.priceUsd(a); } catch { return undefined; } },
         trades: app.growth.perpTrades,
         maxLeverage: maxLeverageFromEnv(process.env),
-        ...(perpsFee ? { fee: { ...perpsFee, resolveAlt: (t: string) => perpsRpc.lookupTable(t) }, rpc: perpsRpc } : {}),
+        ...(perpsFee ? { fee: { ...perpsFee, resolveAlt: (t: string) => perpsRpc.lookupTable(t), buybackWallet: () => buyback?.addressIfReady() ?? null, buybackShare: BUYBACK_SHARE }, rpc: perpsRpc } : {}),
         notify: (uid, text) => void telegram?.notify(uid, text),
-        onVolume: (uid, usd, fee) => { app.growth.recordTrade(uid, usd, 0); if (fee) app.growth.creditFee(uid, fee); },
+        onVolume: (uid, usd, fee) => { app.growth.recordTrade(uid, usd, 0); if (fee) app.growth.creditFee(uid, fee.usd, "crypto", fee.buybackPaid); },
       })
     : undefined;
   if (livePerps) orch.tools.perps = { live: livePerps, secured: (uid) => auth.hasPasskey(uid) };
@@ -330,7 +352,7 @@ export async function buildServer(opts: ServerOptions = {}) {
         mode: () => stockModeFromEnv(process.env),
         isAdmin: (uid) => { const h = app.users.get(uid).handle; return !!h && adminHandles().includes(h.toLowerCase()); },
         notify: (uid, text) => void telegram?.notify(uid, text),
-        onVolume: (uid, usd, size) => { app.growth.recordTrade(uid, usd, 0); const b = phoenixBuilderFromEnv(process.env); if (b?.feeBps && size) app.growth.creditFee(uid, (size * b.feeBps) / 10_000); },
+        onVolume: (uid, usd, size) => { app.growth.recordTrade(uid, usd, 0); const b = phoenixBuilderFromEnv(process.env); if (b?.feeBps && size) app.growth.creditFee(uid, (size * b.feeBps) / 10_000, "stocks"); },
       })
     : undefined;
   if (stockPerps) orch.tools.stockPerps = { live: stockPerps, secured: (uid) => auth.hasPasskey(uid) };
@@ -372,6 +394,7 @@ export async function buildServer(opts: ServerOptions = {}) {
     perps: livePerps,
     stockPerps,
     onramps: onrampsFromEnv(process.env),
+    buyback,
     launcher,
     telegram,
     // Only claim a real market while real data is actually arriving.
@@ -384,6 +407,7 @@ export async function buildServer(opts: ServerOptions = {}) {
       earlyRounds: earlyRounds.status(),
       jupiter: jupiterStatus(),
       agentLeverage: agentLeverageFromEnv(process.env),
+      buyback: buyback ? { wallet: buyback.addressIfReady(), mint: buyback.mint, lastError: buyback.lastError, buys: buyback.buys.length } : "off (set OUTCRY_BUYBACK=on)",
       fees: { perpsBps: perpsFeeFromEnv(process.env)?.bps ?? 0, phoenixBuilder: phoenixBuilderFromEnv(process.env) ?? null },
       txGuard: turnkey ? { mode: turnkey.guard.mode, ...turnkey.guardStats } : "off (no real wallets)",
       leverage: { real: !!livePerps, maxLeverage: maxLeverageFromEnv(process.env), venue: "Jupiter Perps (SOL, BTC, ETH)", stocks: stockPerps ? { venue: "Phoenix", mode: stockModeFromEnv(process.env), lastError: stockPerps.lastError ?? null } : "off" },

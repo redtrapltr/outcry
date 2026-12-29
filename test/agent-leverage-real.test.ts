@@ -44,8 +44,8 @@ function setup(opts: { enabled?: boolean; maxLeverage?: number; leverage?: numbe
 
 
 describe("real-money leverage agents", () => {
-  it("are off by default with conservative caps", () => {
-    expect(agentLeverageFromEnv({})).toEqual({ on: false, maxLeverage: 5, maxPositionUsd: 100 });
+  it("are off by default, with no Outcry caps unless set", () => {
+    expect(agentLeverageFromEnv({})).toEqual({ on: false, maxLeverage: 250, maxPositionUsd: Infinity });
     expect(agentLeverageFromEnv({ OUTCRY_AGENT_LEVERAGE: "on", OUTCRY_AGENT_MAX_LEVERAGE: "10", OUTCRY_AGENT_MAX_POSITION_USD: "250" })).toEqual({ on: true, maxLeverage: 10, maxPositionUsd: 250 });
   });
 

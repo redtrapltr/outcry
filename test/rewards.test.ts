@@ -11,17 +11,17 @@ describe("referral rewards", () => {
     const r = (await s.f.inject({ method: "GET", url: "/api/rewards", headers: { authorization: `Bearer ${me.token}` } })).json();
     expect(r.invited).toBe(1);
     expect(r.trading).toBe(0);
-    expect(r.sharePct).toBe(20);
+    expect(r.sharePct).toBe(50);
     expect(r.minClaimUsd).toBe(MIN_CLAIM_USD);
     expect(s.app.growth.referredBy.get(friend.userId ?? [...s.app.growth.referredBy.keys()][0]!)).toBeTruthy();
     await s.f.close();
   });
 
-  it("earns 20% of Outcry's net fee on the friend's real trades, cashes out from $5, admin marks it paid", () => {
+  it("earns 50% of Outcry's net fee on the friend's real trades, cashes out from $5, admin marks it paid", () => {
     const g = new Growth();
     g.setReferrer("friend", "me");
-    // $10,000 at 0.5%: $50 fee, Jupiter keeps 20% -> $40, minus the friend's rebate (Floor tier: none) -> 20% = $8.
-    g.recordTrade("friend", 10_000, 50);
+    // $1,000 at 0.5%: $5 fee, Jupiter keeps 20% -> $4, minus the friend's rebate (Floor tier: none) -> 50% = $2... x4 trades = $8.
+    for (let i = 0; i < 4; i++) g.recordTrade("friend", 1_000, 50);
     const st = g.referralStats("me");
     expect(st.trading).toBe(1);
     expect(st.rewardsUsd).toBeCloseTo(8, 6);
