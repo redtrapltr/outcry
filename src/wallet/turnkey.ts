@@ -30,6 +30,11 @@ export interface TurnkeyApi {
   createPolicy(input: Record<string, unknown>): Promise<{ policyId: string }>;
   updateRootQuorum(input: { organizationId: string; threshold: number; userIds: string[] }): Promise<unknown>;
   createWalletAccounts(input: { organizationId: string; walletId: string; accounts: Record<string, unknown>[] }): Promise<{ addresses: string[] }>;
+  /** Read-only lookups used to find a wallet again if Outcry's record of it is lost. */
+  getSubOrgIds?(input: { organizationId: string; filterType?: string; filterValue?: string }): Promise<{ organizationIds: string[] }>;
+  getWallets?(input: { organizationId: string }): Promise<{ wallets: { walletId: string; walletName: string }[] }>;
+  getWalletAccounts?(input: { organizationId: string; walletId: string }): Promise<{ accounts: { address: string; path: string }[] }>;
+  getOrganization?(input: { organizationId: string }): Promise<{ organizationData: { rootQuorum?: { userIds?: string[] }; users?: { userId: string; authenticators?: { credentialId?: string }[] }[]; policies?: { policyId: string }[] } }>;
 }
 
 /** Posts a request that the user's passkey stamped in the browser; the server only relays it. */
@@ -102,6 +107,76 @@ export class TurnkeyWallets {
     return this.wallets.get(userId);
   }
 
+  private recoverTried = new Map<string, number>();
+
+  /**
+   * Find this user's existing wallet in Turnkey (sub-org "outcry-<userId>") when
+   * Outcry's own record of it is missing. Read-only: restores the link, the address
+   * and who controls the wallet (server key, or the user's passkey). Tried at most
+   * every 10 minutes per user unless forced.
+   */
+  async recover(userId: string, force = false): Promise<RealWallet | undefined> {
+    const have = this.wallets.get(userId);
+    if (have) return have;
+    if (!force && Date.now() - (this.recoverTried.get(userId) ?? 0) < 10 * 60_000) return undefined;
+    this.recoverTried.set(userId, Date.now());
+    const found = await this.findExisting(userId);
+    if (found && !this.wallets.has(userId)) this.wallets.set(userId, found);
+    return this.wallets.get(userId);
+  }
+
+  /** Admin: link the Turnkey wallet holding `address` to this user (e.g. after their account was recreated). */
+  async relinkByAddress(userId: string, address: string): Promise<RealWallet> {
+    const a = this.api;
+    if (!a.getSubOrgIds) throw new Error("This Turnkey client can't look wallets up");
+    for (const [uid, w] of this.wallets) if (w.address === address && uid !== userId) throw new Error("That wallet is already linked to another account");
+    const ids = await a.getSubOrgIds({ organizationId: this.cfg.organizationId, filterType: "WALLET_ACCOUNT_ADDRESS", filterValue: address });
+    const subOrgId = ids.organizationIds?.[0];
+    if (!subOrgId) throw new Error("No Outcry wallet in Turnkey has that address");
+    const w = await this.readWallet(userId, subOrgId, address);
+    if (!w) throw new Error("Found the sub-organization but not its wallet");
+    this.wallets.set(userId, w);
+    return w;
+  }
+
+  private async findExisting(userId: string): Promise<RealWallet | undefined> {
+    const a = this.api;
+    if (!a.getSubOrgIds || !a.getWallets || !a.getWalletAccounts) return undefined;
+    const ids = await a.getSubOrgIds({ organizationId: this.cfg.organizationId, filterType: "NAME", filterValue: `outcry-${userId}` });
+    const subOrgId = ids.organizationIds?.[0];
+    if (!subOrgId) return undefined;
+    return this.readWallet(userId, subOrgId);
+  }
+
+  private async readWallet(userId: string, subOrgId: string, wantAddress?: string): Promise<RealWallet | undefined> {
+    const a = this.api;
+    if (!a.getWallets || !a.getWalletAccounts) return undefined;
+    const ws = await a.getWallets({ organizationId: subOrgId });
+    const main = ws.wallets.find((x) => x.walletName === "main") ?? ws.wallets[0];
+    if (!main) return undefined;
+    const accounts = (await a.getWalletAccounts({ organizationId: subOrgId, walletId: main.walletId })).accounts ?? [];
+    const primary = (wantAddress ? accounts.find((x) => x.address === wantAddress && x.path === SOLANA_PATH) : undefined) ?? accounts.find((x) => x.path === SOLANA_PATH) ?? accounts[0];
+    if (!primary) return undefined;
+    const w: RealWallet = { userId, subOrgId, walletId: main.walletId, address: primary.address, createdAt: new Date().toISOString(), custody: "server" };
+    // Agent accounts can't be matched to agents again; keep their paths taken so new ones never collide.
+    const extra = accounts.filter((x) => x !== primary);
+    if (extra.length) w.agentAccounts = extra.map((x, i) => ({ agentId: `recovered-${i + 1}`, address: x.address, path: x.path, createdAt: w.createdAt }));
+    // Who controls it: if the server key is no longer root, the user's passkey is.
+    try {
+      const who = await a.getWhoami({ organizationId: subOrgId });
+      const org = a.getOrganization ? (await a.getOrganization({ organizationId: subOrgId })).organizationData : undefined;
+      const owner = org?.users?.find((u) => u.userId !== who.userId && (u.authenticators?.length ?? 0) > 0);
+      if (owner) Object.assign(w, { endUserId: owner.userId, credentialId: owner.authenticators?.[0]?.credentialId, serverUserId: who.userId, policyIds: org?.policies?.map((p) => p.policyId) });
+      const root = org?.rootQuorum?.userIds;
+      if (root && who.userId && !root.includes(who.userId)) w.custody = "passkey";
+      else if (owner) w.custody = "enrolled";
+    } catch {
+      // The server key can't read it at all: only the user's passkey controls it.
+      w.custody = "passkey";
+    }
+    return w;
+  }
+
   /** Create the user's sub-organization and Solana wallet (once). */
   async ensure(userId: string): Promise<RealWallet> {
     const have = this.wallets.get(userId);
@@ -109,6 +184,17 @@ export class TurnkeyWallets {
     const pending = this.creating.get(userId);
     if (pending) return pending;
     const run = (async () => {
+      // Never make a second wallet for someone who already has one: look it up first.
+      let existing: RealWallet | undefined;
+      try {
+        existing = await this.findExisting(userId);
+      } catch (e) {
+        throw new Error(`Couldn't check Turnkey for your existing wallet (${(e as Error).message.slice(0, 120)}). Try again in a minute.`);
+      }
+      if (existing) {
+        this.wallets.set(userId, existing);
+        return existing;
+      }
       const r = await this.api.createSubOrganization({
         organizationId: this.cfg.organizationId,
         subOrganizationName: `outcry-${userId}`,

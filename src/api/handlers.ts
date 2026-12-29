@@ -377,6 +377,7 @@ export function createHandlers(app: Outcry, orch: Orchestrator, router: ModelRou
   const secured = (uid: string) => !!auth?.hasPasskey(uid);
   route("GET", "/api/live", async ({ uid }) => {
     if (!opts.live) return { enabled: false, eligible: false, reason: "Live trading isn't set up on this server yet", wallet: null, onramp: null };
+    await opts.live.recoverWallet(uid);
     const st = opts.live.status(uid, secured(uid));
     let portfolio = null, portfolioError: string | null = null;
     if (st.wallet) {
@@ -697,6 +698,17 @@ export function createHandlers(app: Outcry, orch: Orchestrator, router: ModelRou
     };
   });
   route("GET", "/api/early", async () => ({ rounds: opts.earlyRounds ? await opts.earlyRounds.list() : [] }));
+  // Admin: re-link a real wallet to an account (e.g. the account was recreated). Read-only on Turnkey; audited.
+  route("POST", "/api/admin/wallets/relink", async ({ uid, body }) => {
+    if (!isAdmin(uid)) throw new HttpError(403, "Admins only");
+    if (!opts.live) throw new HttpError(501, "Live trading isn't set up on this server");
+    const b = z.object({ handle: z.string().min(1).max(40), address: z.string().min(32).max(44) }).parse(body);
+    const target = app.users.ids().find((id) => app.users.get(id).handle?.toLowerCase() === b.handle.replace(/^@/, "").toLowerCase());
+    if (!target) throw new HttpError(404, `No account with the handle @${b.handle.replace(/^@/, "")}`);
+    const w = await opts.live.wallets.relinkByAddress(target, b.address);
+    app.audit.append(`user:${uid}`, "admin.wallet_relinked", { target, address: w.address, custody: w.custody });
+    return { linked: true, handle: app.users.get(target).handle, address: w.address, custody: w.custody ?? "server" };
+  });
   route("POST", "/api/admin/early", ({ uid, body }) => {
     if (!isAdmin(uid)) throw new HttpError(403, "Admins only");
     const b = z.object({ name: z.string().min(2).max(60), url: z.string().url().max(300).refine((u) => u.startsWith("https://"), "Use an https link"), blurb: z.string().max(220).optional(), goalUsd: z.number().positive().max(1e10).optional(), endsAt: z.string().datetime().optional() }).parse(body);

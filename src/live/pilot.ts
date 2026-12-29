@@ -337,6 +337,19 @@ export class LivePilot {
    * Solflare, Backpack) and, for browser-extension wallets, a ready transfer from
    * their address to this user's Outcry wallet. No card, no checks: it's their crypto.
    */
+  /** If this user's wallet link is missing, find the wallet again in Turnkey (read-only, rate limited). */
+  async recoverWallet(userId: string, force = false) {
+    if (this.d.wallets.get(userId)) return this.d.wallets.get(userId);
+    try {
+      const w = await this.d.wallets.recover(userId, force);
+      if (w) this.d.audit.append(`user:${userId}`, "live.wallet_relinked", { address: w.address, custody: w.custody });
+      return w;
+    } catch (e) {
+      console.error("[outcry] wallet recovery", (e as Error).message);
+      return undefined;
+    }
+  }
+
   depositOffer(userId: string, req: { asset: "usdc" | "sol"; usd: number }) {
     const w = this.d.wallets.get(userId);
     if (!w) throw new Error("Create your real wallet first");

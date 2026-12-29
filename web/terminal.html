@@ -2969,6 +2969,9 @@ async function openAdmin() {
           <button class="btn" type="button" data-mkkeys>Make signing keys</button><div data-keys></div>
         </details>
       </section>
+      <section class="lw-card"><b>Re-link a real wallet</b><span class="meta">If an account shows no wallet but its Turnkey wallet still exists, attach it again. Nothing moves; it only restores the link.</span>
+        <form class="lw-form" id="admRelink"><label>Handle<input name="handle" required placeholder="redtrap"></label><label>Wallet address<input name="address" required minlength="32" maxlength="44"></label><button class="btn" type="submit">Re-link</button></form>
+      </section>
       <section class="lw-card"><b>Reward payouts</b><span class="meta">Send each amount in USDC from your treasury wallet (e.g. Phantom) to the address shown, then paste the transaction signature.</span>
         ${claims.length ? `<div class="lw-list">${claims.map(c => `<div><span><b>${usd(c.usd)}</b> to @${esc(c.handle || '?')}<br><span class="meta">${new Date(c.at).toLocaleString()} · referrals ${usd(c.referralUsd)}${c.rebateUsd > 0.005 ? ` · rebates ${usd(c.rebateUsd)}` : ''}</span><br><button class="linkbtn" type="button" data-copyaddr="${esc(c.address)}">${esc(c.address.slice(0, 6) + '…' + c.address.slice(-6))} · copy</button></span><span class="adm-pay"><input placeholder="Transaction signature" data-sig="${c.id}" aria-label="Transaction signature for ${usd(c.usd)} to @${esc(c.handle || '?')}"><button class="btn btn-sm btn-primary" type="button" data-paid="${c.id}">Mark paid</button></span></div>`).join('')}</div>` : '<span class="meta">No payouts waiting.</span>'}
       </section>
@@ -2984,6 +2987,12 @@ async function openAdmin() {
       </section></div>`;
   };
   body.addEventListener('submit', async e => {
+    if (e.target.id === 'admRelink') {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      try { const r = await api('/api/admin/wallets/relink', { method: 'POST', body: { handle: String(f.get('handle')), address: String(f.get('address')).trim() } }); toast(`Linked ${r.address.slice(0, 4)}…${r.address.slice(-4)} to @${r.handle}`); realCache.at = 0; drawReal(true); } catch (err) { toast(err.message); }
+      return;
+    }
     if (e.target.id === 'admEarly') {
       e.preventDefault();
       const f = new FormData(e.target);
