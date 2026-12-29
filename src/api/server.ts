@@ -8,6 +8,7 @@
  * passkey (auth.ts); once secured, every ticket needs a passkey assertion.
  * State is saved to Postgres (DATABASE_URL) or a file (OUTCRY_STATE_FILE).
  */
+import { guardModeFromEnv } from "../wallet/txguard.js";
 import { configureJupiter, jupGet, jupiterStatus } from "../data/jupiter-http.js";
 import { RealHistory } from "../data/history.js";
 import { LiveFeeds } from "../data/live.js";
@@ -269,6 +270,19 @@ export async function buildServer(opts: ServerOptions = {}) {
     setInterval(() => void refresh(), 60_000).unref();
   }
   const auth = new AuthService();
+  // Transaction guard: every transaction is checked before Outcry signs or relays it.
+  if (turnkey) {
+    const guardRpc = new SolanaRpc(rpcUrl ?? "https://api.mainnet-beta.solana.com");
+    turnkey.guard = {
+      mode: guardModeFromEnv(process.env),
+      resolveAlt: (t) => guardRpc.lookupTable(t),
+      onCheck: (uid, purpose, r, blocked) => {
+        if (r.ok && !r.unknownPrograms.length) return;
+        app.audit.append(`user:${uid}`, blocked ? "txguard.blocked" : "txguard.flagged", { purpose, violations: r.violations, unknownPrograms: r.unknownPrograms });
+        console.warn(`[outcry] tx guard ${blocked ? "BLOCKED" : "flagged"} ${purpose}: ${[...r.violations, ...r.unknownPrograms.map((p) => `unknown program ${p}`)].join("; ")}`);
+      },
+    };
+  }
   // Leverage with real money: Jupiter Perps, signed by the same wallet.
   const livePerps = livePilot && turnkey && process.env.OUTCRY_PERPS !== "0"
     ? new LivePerps({
@@ -352,6 +366,7 @@ export async function buildServer(opts: ServerOptions = {}) {
       privateMarkets: privateMarkets.status(),
       earlyRounds: earlyRounds.status(),
       jupiter: jupiterStatus(),
+      txGuard: turnkey ? { mode: turnkey.guard.mode, ...turnkey.guardStats } : "off (no real wallets)",
       leverage: { real: !!livePerps, maxLeverage: maxLeverageFromEnv(process.env), venue: "Jupiter Perps (SOL, BTC, ETH)", stocks: stockPerps ? { venue: "Phoenix", mode: stockModeFromEnv(process.env), lastError: stockPerps.lastError ?? null } : "off" },
       cardDeposits: onrampFromEnv(process.env)?.status() ?? "off (set ONRAMPER_API_KEY and ONRAMPER_PRIVATE_KEY)",
       realLaunches: { configured: !!launcher, pinata: pinataStatus, jito: process.env.JITO_BUNDLE_URL ? "custom" : "default block engine" },

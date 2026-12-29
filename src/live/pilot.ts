@@ -506,7 +506,7 @@ export class LivePilot {
       status: "failed",
     };
     try {
-      const signed = await this.d.wallets.signSolana(userId, q.transaction);
+      const signed = await this.d.wallets.signSolana(userId, q.transaction, undefined, { purpose: "swap" });
       const r = await this.d.jupiter.execute(signed, q.requestId);
       t.signature = r.signature;
       if (r.status === "Success") {
@@ -694,7 +694,8 @@ export class LivePilot {
     wd.tx = undefined;
     this.pendingWithdrawals.delete(id);
     try {
-      const signed = wd.turnkey ? await this.d.wallets.submitStampedSign(userId, wd.turnkey.body, stamp!) : await this.d.wallets.signSolana(userId, tx, wd.from);
+      const check = { purpose: "withdraw", allowTo: [wd.to], enforce: true };
+      const signed = wd.turnkey ? await this.d.wallets.submitStampedSign(userId, wd.turnkey.body, stamp!, check) : await this.d.wallets.signSolana(userId, tx, wd.from, check);
       wd.signature = await this.d.rpc.send(signed);
       const err = await this.d.rpc.confirm(wd.signature);
       wd.status = err ? "failed" : "confirmed";
@@ -751,7 +752,7 @@ export class LivePilot {
         amount = pct >= 100 ? BigInt(held.raw) : (BigInt(held.raw) * BigInt(Math.round(pct * 100))) / 10_000n;
       }
       const order = await this.d.jupiter.order({ inputMint: side === "buy" ? SOL_MINT : mint, outputMint: side === "buy" ? mint : SOL_MINT, amount, taker: address });
-      const signed = await this.d.wallets.signSolana(userId, order.transaction!, address);
+      const signed = await this.d.wallets.signSolana(userId, order.transaction!, address, { purpose: "agent swap" });
       const r = await this.d.jupiter.execute(signed, order.requestId);
       if (r.status !== "Success") return { ok: false, error: r.error ?? `Jupiter code ${r.code}`, signature: r.signature };
       const out = Number(r.totalOutputAmount ?? order.outAmount);
@@ -829,7 +830,7 @@ export class LivePilot {
     if (amount <= 0) return { sent: 0 };
     const { blockhash } = await this.d.rpc.latestBlockhash();
     const tx = buildSolTransfer({ from: address, to: w.address, lamports: BigInt(Math.floor(amount * 1e9)), blockhash });
-    const signed = await this.d.wallets.signSolana(userId, tx, address);
+    const signed = await this.d.wallets.signSolana(userId, tx, address, { purpose: "agent sweep", enforce: true });
     const signature = await this.d.rpc.send(signed);
     const err = await this.d.rpc.confirm(signature);
     this.d.audit.append(`user:${userId}`, "live.agent_swept", { from: address, amount, signature, error: err });

@@ -13,6 +13,7 @@
 import { Turnkey } from "@turnkey/sdk-server";
 import { NATIVE_MINT, getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { PublicKey } from "@solana/web3.js";
+import { checkTransaction, type GuardMode, type GuardResult } from "./txguard.js";
 
 export interface TurnkeyConfig {
   organizationId: string;
@@ -60,6 +61,18 @@ export interface RealWallet {
 }
 
 export const SOLANA_PATH = "m/44'/501'/0'/0'";
+
+/** How a flow wants its transaction checked before signing (see txguard.ts). */
+export interface SignCheck {
+  /** For logs: "swap", "withdraw", "perps", "phoenix", "launch", "sweep"... */
+  purpose?: string;
+  /** Destinations this flow may pay (e.g. the withdrawal address the user typed). */
+  allowTo?: string[];
+  /** SOL this flow may send to others (lamports), e.g. a launch's tip. */
+  maxSolOutToOthers?: bigint;
+  /** Block on a violation even in "warn" mode (flows Outcry builds itself). */
+  enforce?: boolean;
+}
 
 export class TurnkeyWallets {
   /** userId -> wallet. Persisted. */
@@ -111,6 +124,35 @@ export class TurnkeyWallets {
   }
 
   private recoverTried = new Map<string, number>();
+
+  /** Transaction guard settings (set by the server). Default: check and log, block only enforced flows. */
+  guard: { mode: GuardMode; resolveAlt?: (table: string) => Promise<string[]>; onCheck?: (userId: string, purpose: string, r: GuardResult, blocked: boolean) => void } = { mode: "warn" };
+  readonly guardStats = { checked: 0, flagged: 0, blocked: 0, unknownPrograms: 0, last: [] as { at: string; purpose: string; violations: string[]; unknownPrograms: string[]; blocked: boolean }[] };
+
+  /** Check a transaction for this user before it's signed or relayed; throws if it must not be. */
+  async check(userId: string, base64Tx: string, c: SignCheck = {}) {
+    if (this.guard.mode === "off") return;
+    const w = this.wallets.get(userId);
+    if (!w) return;
+    let r: GuardResult;
+    try {
+      r = await checkTransaction(base64Tx, { own: [w.address, ...(w.agentAccounts ?? []).map((a) => a.address)], allowTo: c.allowTo, maxSolOutToOthers: c.maxSolOutToOthers, resolveAlt: this.guard.resolveAlt });
+    } catch (e) {
+      r = { ok: false, violations: [`the transaction couldn't be read (${(e as Error).message.slice(0, 80)})`], unknownPrograms: [] };
+    }
+    const s = this.guardStats;
+    s.checked++;
+    if (r.unknownPrograms.length) s.unknownPrograms++;
+    const strict = this.guard.mode === "strict";
+    const blocked = (!r.ok && (this.guard.mode === "enforce" || strict || !!c.enforce)) || (strict && r.unknownPrograms.length > 0);
+    if (!r.ok || r.unknownPrograms.length) {
+      if (!r.ok) s.flagged++;
+      if (blocked) s.blocked++;
+      s.last = [{ at: new Date().toISOString(), purpose: c.purpose ?? "sign", violations: r.violations, unknownPrograms: r.unknownPrograms, blocked }, ...s.last].slice(0, 20);
+    }
+    this.guard.onCheck?.(userId, c.purpose ?? "sign", r, blocked);
+    if (blocked) throw new Error(`Outcry stopped this before signing: ${r.violations[0] ?? `it uses an unrecognised program (${r.unknownPrograms[0]})`}. Nothing was sent.`);
+  }
 
   /**
    * Find this user's existing wallet in Turnkey (sub-org "outcry-<userId>") when
@@ -287,11 +329,12 @@ export class TurnkeyWallets {
   }
 
   /** Relay a passkey-stamped sign request; returns the signed transaction (base64). */
-  async submitStampedSign(userId: string, body: string, stamp: string): Promise<string> {
+  async submitStampedSign(userId: string, body: string, stamp: string, check: SignCheck = {}): Promise<string> {
     const w = this.wallets.get(userId);
     if (!w) throw new Error("No real wallet for this account");
-    const j = JSON.parse(body) as { organizationId?: string; parameters?: { signWith?: string } };
+    const j = JSON.parse(body) as { organizationId?: string; parameters?: { signWith?: string; unsignedTransaction?: string } };
     if (j.organizationId !== w.subOrgId || j.parameters?.signWith !== w.address) throw new Error("Request doesn't match this wallet");
+    if (j.parameters?.unsignedTransaction) await this.check(userId, Buffer.from(j.parameters.unsignedTransaction, "hex").toString("base64"), check);
     const r = (await this.stamped("/public/v1/submit/sign_transaction", body, stamp)) as { activity?: { status?: string; result?: { signTransactionResult?: { signedTransaction?: string } } } };
     const signed = r.activity?.result?.signTransactionResult?.signedTransaction;
     if (!signed) throw new Error(`Turnkey didn't sign (${r.activity?.status ?? "no status"})`);
@@ -358,10 +401,11 @@ export class TurnkeyWallets {
   }
 
   /** Sign a serialized Solana transaction (base64 in, base64 out), with the main account or one of its agent accounts. */
-  async signSolana(userId: string, base64Tx: string, signWith?: string): Promise<string> {
+  async signSolana(userId: string, base64Tx: string, signWith?: string, check: SignCheck = {}): Promise<string> {
     const w = this.wallets.get(userId);
     if (!w) throw new Error("No real wallet for this account");
     if (signWith && signWith !== w.address && !w.agentAccounts?.some((x) => x.address === signWith)) throw new Error("Not an account of this wallet");
+    await this.check(userId, base64Tx, check);
     const r = await this.api.signTransaction({
       organizationId: w.subOrgId,
       signWith: signWith ?? w.address,

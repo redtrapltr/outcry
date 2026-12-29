@@ -454,7 +454,7 @@ export class LivePerps {
     this.busy.add(userId);
     const trade: PerpTrade = { id: newId("pt"), at: nowIso(), kind: t.kind, asset: t.asset, side: t.side, sizeUsd: t.sizeUsd, collateralUsd: t.collateralUsd, leverage: t.leverage, ...(t.pnlUsd !== undefined ? { pnlUsd: t.pnlUsd } : {}), status: "failed" };
     try {
-      const signed = t.turnkey ? await this.d.wallets.submitStampedSign(userId, t.turnkey.body, stamp!) : await this.d.wallets.signSolana(userId, t.tx);
+      const signed = t.turnkey ? await this.d.wallets.submitStampedSign(userId, t.turnkey.body, stamp!, { purpose: "perps" }) : await this.d.wallets.signSolana(userId, t.tx, undefined, { purpose: "perps" });
       const r = await this.d.api.execute({ action: t.kind === "open" ? "increase-position" : "decrease-position", serializedTxBase64: signed });
       trade.signature = r.txid;
       trade.status = r.txid ? "sent" : "failed";

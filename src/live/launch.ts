@@ -13,6 +13,7 @@
  *
  * PumpPortal charges 0.5% on the dev buys; token creation itself is free.
  */
+import { JITO_TIP_ACCOUNTS } from "../wallet/txguard.js";
 import { Keypair, VersionedTransaction } from "@solana/web3.js";
 import bs58 from "bs58";
 import { newId, nowIso, type AuditLog } from "../core/infra.js";
@@ -24,6 +25,9 @@ import { buildTokenTransfer } from "./withdraw.js";
 
 type FetchLike = (url: string, init?: { method?: string; headers?: Record<string, string>; body?: unknown; signal?: AbortSignal }) => Promise<{ ok: boolean; status: number; statusText?: string; json(): Promise<unknown>; text(): Promise<string>; arrayBuffer(): Promise<ArrayBuffer> }>;
 
+
+/** Launch transactions may tip Jito and pay PumpPortal's service fee, nothing more (0.1 SOL cap). */
+const LAUNCH_CHECK = { purpose: "launch", allowTo: JITO_TIP_ACCOUNTS, maxSolOutToOthers: 100_000_000n };
 export const MAX_BUNDLE_WALLETS = 5;
 /** SOL each extra launch account gets on top of its buy: network fee + token account deposit + margin. */
 export const LAUNCH_ACCOUNT_OVERHEAD_SOL = 0.012;
@@ -196,14 +200,14 @@ export class RealLauncher {
       l.status = "awaiting_signature";
       return { needsPasskey: true as const, body: this.d.wallets.signBody(userId, l.pendingCreateTx), credentialId: this.d.wallets.get(userId)?.credentialId };
     }
-    return this.send(userId, id, await this.d.wallets.signSolana(userId, l.pendingCreateTx));
+    return this.send(userId, id, await this.d.wallets.signSolana(userId, l.pendingCreateTx, undefined, LAUNCH_CHECK));
   }
 
   /** Self-custodial creators: the passkey stamp for the create transaction. */
   async sendWithStamp(userId: string, id: string, body: string, stamp: string) {
     const l = this.get(userId, id);
     if (l.status !== "awaiting_signature") throw new Error(`This launch is ${l.status}`);
-    return this.send(userId, id, await this.d.wallets.submitStampedSign(userId, body, stamp));
+    return this.send(userId, id, await this.d.wallets.submitStampedSign(userId, body, stamp, LAUNCH_CHECK));
   }
 
   /** Add the mint key's signature, sign the buys with their launch accounts, send (Jito bundle when several). */
@@ -214,7 +218,7 @@ export class RealLauncher {
     createTx.sign([mint]);
     const signed: VersionedTransaction[] = [createTx];
     for (let i = 0; i < (l.pendingRest ?? []).length; i++) {
-      const s = await this.d.wallets.signSolana(userId, l.pendingRest![i]!, l.extraAccounts[i]);
+      const s = await this.d.wallets.signSolana(userId, l.pendingRest![i]!, l.extraAccounts[i], LAUNCH_CHECK);
       signed.push(VersionedTransaction.deserialize(Buffer.from(s, "base64")));
     }
     l.signatures = signed.map((t) => bs58.encode(t.signatures[0]!));
@@ -287,7 +291,7 @@ export class RealLauncher {
           const program = await this.d.rpc.accountOwner(l.mint);
           const { blockhash } = await this.d.rpc.latestBlockhash();
           const tx = buildTokenTransfer({ from: w.address, to: l.creator, mint: l.mint, decimals: held.decimals, amountRaw: BigInt(held.raw), tokenProgram: program ?? "", blockhash });
-          const sig = await this.d.rpc.send(await this.d.wallets.signSolana(userId, tx, w.address));
+          const sig = await this.d.rpc.send(await this.d.wallets.signSolana(userId, tx, w.address, { purpose: "launch wind-down", enforce: true }));
           const err = await this.d.rpc.confirm(sig);
           results.push({ address: w.address, step: "move tokens", ok: !err, detail: err, signature: sig });
         } catch (e) {

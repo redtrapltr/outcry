@@ -168,6 +168,19 @@ export class SolanaRpc {
     return r.value?.owner ?? null;
   }
 
+  /** Addresses stored in an address lookup table (for checking v0 transactions). Cached: tables only grow. */
+  private alts = new Map<string, { at: number; keys: string[] }>();
+  async lookupTable(table: string): Promise<string[]> {
+    const hit = this.alts.get(table);
+    if (hit && Date.now() - hit.at < 10 * 60_000) return hit.keys;
+    const r = await this.call<{ value: { data: [string, string] } | null }>("getAccountInfo", [table, { encoding: "base64" }]);
+    if (!r.value) throw new Error("lookup table not found");
+    const { AddressLookupTableAccount } = await import("@solana/web3.js");
+    const keys = AddressLookupTableAccount.deserialize(Buffer.from(r.value.data[0], "base64")).addresses.map((k) => k.toBase58());
+    this.alts.set(table, { at: Date.now(), keys });
+    return keys;
+  }
+
   /** Dry-run a transaction (no signatures needed): undefined if it would succeed, otherwise why not. */
   async simulate(base64Tx: string): Promise<string | undefined> {
     const r = await this.call<{ value: { err: unknown; logs?: string[] | null } }>("simulateTransaction", [base64Tx, { encoding: "base64", sigVerify: false, replaceRecentBlockhash: true, commitment: "confirmed" }]);

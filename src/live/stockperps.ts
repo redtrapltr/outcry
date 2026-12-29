@@ -357,7 +357,7 @@ export class LiveStockPerps {
             const tx = await this.build(t, w.address);
             if (!tx) { step.status = "skipped"; continue; }
             await this.check(tx, step);
-            await this.submit(t, step, w.address, await this.d.wallets.signSolana(userId, tx));
+            await this.submit(t, step, w.address, await this.d.wallets.signSolana(userId, tx, undefined, { purpose: "phoenix" }));
           } catch (e) {
             step.status = "failed";
             step.error = (e as Error).message.slice(0, 300);
@@ -371,7 +371,7 @@ export class LiveStockPerps {
         if (!auth.stamp) return this.needStamp(t);
         const step = t.steps.find((s) => s.status === "todo")!;
         try {
-          const signed = await this.d.wallets.submitStampedSign(userId, t.pending.body, auth.stamp);
+          const signed = await this.d.wallets.submitStampedSign(userId, t.pending.body, auth.stamp, { purpose: "phoenix" });
           t.pending = undefined;
           await this.submit(t, step, w.address, signed);
         } catch (e) {
