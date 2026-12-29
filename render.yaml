@@ -71,6 +71,20 @@ services:
         sync: false
       - key: MOONPAY_SECRET_KEY
         sync: false
+      # Card deposits via Coinbase Onramp (about 2.5%): a Secret API key from portal.cdp.coinbase.com.
+      - key: CDP_API_KEY_ID
+        sync: false
+      - key: CDP_API_KEY_SECRET
+        sync: false
+      # Fees and the WOODENG buyback (see the Admin page).
+      - key: OUTCRY_TREASURY_ADDRESS
+        sync: false
+      - key: JUPITER_REFERRAL_ACCOUNT
+        sync: false
+      - key: OUTCRY_PERPS_FEE_BPS
+        sync: false
+      - key: OUTCRY_BUYBACK
+        sync: false
       # Free key from twelvedata.com: real stock history for backtests (crypto works without it).
       - key: TWELVEDATA_API_KEY
         sync: false
