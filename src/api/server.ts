@@ -8,6 +8,7 @@
  * passkey (auth.ts); once secured, every ticket needs a passkey assertion.
  * State is saved to Postgres (DATABASE_URL) or a file (OUTCRY_STATE_FILE).
  */
+import { perpsFeeFromEnv, phoenixBuilderFromEnv } from "../live/fees.js";
 import { guardModeFromEnv } from "../wallet/txguard.js";
 import { configureJupiter, jupGet, jupiterStatus } from "../data/jupiter-http.js";
 import { RealHistory } from "../data/history.js";
@@ -284,6 +285,8 @@ export async function buildServer(opts: ServerOptions = {}) {
     };
   }
   // Leverage with real money: Jupiter Perps, signed by the same wallet.
+  const perpsFee = perpsFeeFromEnv(process.env);
+  const perpsRpc = new SolanaRpc(rpcUrl ?? "https://api.mainnet-beta.solana.com");
   const livePerps = livePilot && turnkey && process.env.OUTCRY_PERPS !== "0"
     ? new LivePerps({
         api: jupiterPerpsApi(process.env.JUPITER_API_KEY),
@@ -294,6 +297,7 @@ export async function buildServer(opts: ServerOptions = {}) {
         price: (a) => { try { return app.market.priceUsd(a); } catch { return undefined; } },
         trades: app.growth.perpTrades,
         maxLeverage: maxLeverageFromEnv(process.env),
+        ...(perpsFee ? { fee: { ...perpsFee, resolveAlt: (t: string) => perpsRpc.lookupTable(t) }, rpc: perpsRpc } : {}),
         notify: (uid, text) => void telegram?.notify(uid, text),
         onVolume: (uid, usd) => app.growth.recordTrade(uid, usd, 0),
       })
@@ -304,7 +308,7 @@ export async function buildServer(opts: ServerOptions = {}) {
   const stockRpc = new SolanaRpc(rpcUrl ?? "https://api.mainnet-beta.solana.com");
   const stockPerps = livePilot && turnkey && stockModeFromEnv(process.env) !== "off"
     ? new LiveStockPerps({
-        venue: riseVenue({ rpc: stockRpc, rpcUrl, apiUrl: process.env.PHOENIX_API_URL?.trim() || undefined }),
+        venue: riseVenue({ rpc: stockRpc, rpcUrl, apiUrl: process.env.PHOENIX_API_URL?.trim() || undefined, builder: phoenixBuilderFromEnv(process.env) }),
         rpc: stockRpc,
         pilot: livePilot,
         wallets: turnkey,
@@ -366,6 +370,7 @@ export async function buildServer(opts: ServerOptions = {}) {
       privateMarkets: privateMarkets.status(),
       earlyRounds: earlyRounds.status(),
       jupiter: jupiterStatus(),
+      fees: { perpsBps: perpsFeeFromEnv(process.env)?.bps ?? 0, phoenixBuilder: phoenixBuilderFromEnv(process.env) ?? null },
       txGuard: turnkey ? { mode: turnkey.guard.mode, ...turnkey.guardStats } : "off (no real wallets)",
       leverage: { real: !!livePerps, maxLeverage: maxLeverageFromEnv(process.env), venue: "Jupiter Perps (SOL, BTC, ETH)", stocks: stockPerps ? { venue: "Phoenix", mode: stockModeFromEnv(process.env), lastError: stockPerps.lastError ?? null } : "off" },
       cardDeposits: onrampFromEnv(process.env)?.status() ?? "off (set ONRAMPER_API_KEY and ONRAMPER_PRIVATE_KEY)",

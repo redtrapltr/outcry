@@ -40,6 +40,7 @@ export const KNOWN_PROGRAMS = new Set([
   "EMBERpYNE6ehWmXymZZS2skiFmCa9V5dp14e1iduM5qy", // Phoenix Ember (USDC)
   "FLameGi7e6q6oDf4osFqQFtFJureWKKpnMFU4JmiRDvF", // Phoenix Flame
   "FLickryJ5sBSyBRj7sSzMnsP93jvPxEqNKjvG49q9CEU", // Phoenix Flicker
+  "F1ightu9cujFYo34k9CabifLrJT8qzfDVM2Q7BqhJn2W", // Phoenix Flight (builder fees)
   "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P", // pump.fun
   "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA", // PumpSwap
   "metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s", // token metadata

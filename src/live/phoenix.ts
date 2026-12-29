@@ -5,6 +5,7 @@
  * This file only talks to Phoenix and builds unsigned transactions; signing,
  * approvals and sending live in stockperps.ts. Server-only (imports the SDK).
  */
+import type { PhoenixBuilderConfig } from "./fees.js";
 import { createPhoenixClient } from "@ellipsis-labs/rise";
 import { ComputeBudgetProgram, PublicKey, TransactionInstruction, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 import type { SolanaRpc } from "./chain.js";
@@ -88,8 +89,12 @@ export async function compileTx(rpc: Pick<SolanaRpc, "latestBlockhash">, payer: 
   return Buffer.from(new VersionedTransaction(msg).serialize()).toString("base64");
 }
 
-export function riseVenue(opts: { rpc: SolanaRpc; rpcUrl?: string; apiUrl?: string }): PhoenixVenue {
-  const client = createPhoenixClient({ apiUrl: opts.apiUrl ?? "https://perp-api.phoenix.trade", ...(opts.rpcUrl ? { rpcUrl: opts.rpcUrl } : {}), exchangeMetadata: { stream: false }, ws: false } as never) as unknown as {
+export function riseVenue(opts: { rpc: SolanaRpc; rpcUrl?: string; apiUrl?: string; builder?: PhoenixBuilderConfig }): PhoenixVenue {
+  // Flight builder: Phoenix wraps every order Outcry builds with the builder code and charges the
+  // builder's registered fee on top of its own (taker orders), paying it to the builder's account.
+  const flight = opts.builder ? { flight: { builderAuthority: opts.builder.authority } } : {};
+  const builderFee = opts.builder ? opts.builder.feeBps / 10_000 : 0;
+  const client = createPhoenixClient({ apiUrl: opts.apiUrl ?? "https://perp-api.phoenix.trade", ...(opts.rpcUrl ? { rpcUrl: opts.rpcUrl } : {}), exchangeMetadata: { stream: false }, ws: false, ...flight } as never) as unknown as {
     api: {
       exchange(): { getMarkets(): Promise<Record<string, unknown>[]>; buildRegisterIxs(r: Record<string, unknown>): Promise<{ instructions: ApiIx[] }>; sendRegisterIxs(r: Record<string, unknown>): Promise<{ signature: string }> };
       markets(): { getLatestMarketsStats(): Promise<{ markets: { symbol: string; mark_price: number }[] }> };
@@ -121,7 +126,7 @@ export function riseVenue(opts: { rpc: SolanaRpc; rpcUrl?: string; apiUrl?: stri
         const tiers = (m.leverageTiers ?? []) as { maxLeverage: number }[];
         const classes = (meta.classifications ?? []).join(" ");
         const kind: PhxMarket["kind"] = CRYPTO.has(ticker) || /crypto|token|coin|meme/i.test(classes) ? "crypto" : "stock";
-        out.push({ symbol, ticker, name: meta.name || String(m.displayName ?? ticker), kind, maxLeverage: Math.max(1, ...tiers.map((t) => Number(t.maxLeverage) || 1)), priceUsd: await markOf(symbol).catch(() => null), takerFee: Number(m.takerFee) || 0, status: String(m.marketStatus ?? ""), logo: meta.logoUri ?? null });
+        out.push({ symbol, ticker, name: meta.name || String(m.displayName ?? ticker), kind, maxLeverage: Math.max(1, ...tiers.map((t) => Number(t.maxLeverage) || 1)), priceUsd: await markOf(symbol).catch(() => null), takerFee: (Number(m.takerFee) || 0) + builderFee, status: String(m.marketStatus ?? ""), logo: meta.logoUri ?? null });
       }
       return out;
     },

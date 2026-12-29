@@ -9,6 +9,7 @@
  * Paper: the same mechanics simulated against live prices, with Jupiter's fee
  * schedule and liquidations, so people can practise first.
  */
+import { appendFee, treasuryUsdcAccount, type PerpsFeeConfig } from "./fees.js";
 import { newId, nowIso, type AuditLog } from "../core/infra.js";
 import type { UserStore } from "../core/users.js";
 import type { TurnkeyWallets } from "../wallet/turnkey.js";
@@ -285,6 +286,8 @@ export interface PerpTicket {
   expiresAt: number;
   /** Self-custodial wallets: the Turnkey request the wallet passkey stamps. */
   turnkey?: { body: string; credentialId?: string };
+  /** Outcry's fee on this open, paid to the treasury in the same transaction (included in feeUsd). */
+  outcryFeeUsd?: number;
   used?: boolean;
   tx: string;
 }
@@ -321,6 +324,10 @@ export class LivePerps {
       maxLeverage: number;
       notify?: (userId: string, text: string) => void;
       onVolume?: (userId: string, usd: number) => void;
+      /** Outcry's fee on opens (off when unset). */
+      fee?: PerpsFeeConfig & { resolveAlt: (table: string) => Promise<string[]> };
+      /** Fallback broadcast if Jupiter won't relay a transaction that carries the fee. */
+      rpc?: { send(base64Tx: string): Promise<string> };
     },
   ) {}
 
@@ -388,10 +395,11 @@ export class LivePerps {
     const solPrice = pf && pf.sol > 0 ? pf.solUsd / pf.sol : (this.d.price("SOL") ?? 0);
     const solSpare = pf ? Math.max(0, pf.sol - 0.01) * solPrice : 0;
     let payAsset: "USDC" | "SOL", payAmount: number, raw: string;
-    const need = req.collateralUsd * (1 + req.leverage * OPEN_FEE);
-    if (usdc + 1e-6 >= req.collateralUsd) {
+    const ourFee = this.d.fee ? req.collateralUsd * req.leverage * (this.d.fee.bps / 10_000) : 0;
+    const need = req.collateralUsd * (1 + req.leverage * OPEN_FEE) + ourFee;
+    if (usdc + 1e-6 >= req.collateralUsd + ourFee) {
       payAsset = "USDC"; payAmount = req.collateralUsd; raw = String(Math.round(req.collateralUsd * 1e6));
-    } else if (solPrice > 0 && solSpare >= req.collateralUsd) {
+    } else if (solPrice > 0 && solSpare >= req.collateralUsd + ourFee) {
       payAsset = "SOL"; payAmount = req.collateralUsd / solPrice; raw = String(Math.round(payAmount * 1e9));
     } else {
       const have = Math.max(usdc, solSpare);
@@ -407,11 +415,19 @@ export class LivePerps {
     const expected = req.collateralUsd * req.leverage;
     // Never sign something that doesn't match what the user asked for.
     if (!r.serializedTxBase64 || !(sizeUsd > 0) || Math.abs(sizeUsd - expected) / expected > 0.15) throw new Error("Jupiter's quote didn't match this order, so nothing was prepared. Try again.");
+    // Outcry's fee rides in the same transaction, so there's still one approval.
+    let tx = r.serializedTxBase64, outcryFeeUsd: number | undefined;
+    if (this.d.fee && ourFee >= 0.01) {
+      const amountRaw = payAsset === "USDC" ? BigInt(Math.round(ourFee * 1e6)) : BigInt(Math.round((ourFee / solPrice) * 1e9));
+      const withFee = await appendFee(tx, { payer: w.address, treasury: this.d.fee.treasury, asset: payAsset, amountRaw, resolveAlt: this.d.fee.resolveAlt }).catch(() => null);
+      if (withFee) { tx = withFee; outcryFeeUsd = Math.round(ourFee * 100) / 100; }
+      else this.d.audit.append(`user:${userId}`, "live.perp_fee_skipped", { asset: req.asset, feeUsd: ourFee });
+    }
     const t = this.store({
       userId, kind: "open", asset: req.asset, side: req.side, leverage: Number(q.leverage) || req.leverage, sizeUsd, collateralUsd: req.collateralUsd,
       payAsset, payAmount, entryPriceUsd: micro(q.averagePriceUsd) || price, liquidationPriceUsd: micro(q.liquidationPriceUsd),
-      feeUsd: micro(q.openFeeUsd) + micro(q.priceImpactFeeUsd), ...(req.tp !== undefined ? { tp: req.tp } : {}), ...(req.sl !== undefined ? { sl: req.sl } : {}),
-      positionPubkey: r.positionPubkey, tx: r.serializedTxBase64,
+      feeUsd: micro(q.openFeeUsd) + micro(q.priceImpactFeeUsd) + (outcryFeeUsd ?? 0), ...(outcryFeeUsd ? { outcryFeeUsd } : {}), ...(req.tp !== undefined ? { tp: req.tp } : {}), ...(req.sl !== undefined ? { sl: req.sl } : {}),
+      positionPubkey: r.positionPubkey, tx,
     }, w);
     return LivePerps.view(t);
   }
@@ -454,8 +470,15 @@ export class LivePerps {
     this.busy.add(userId);
     const trade: PerpTrade = { id: newId("pt"), at: nowIso(), kind: t.kind, asset: t.asset, side: t.side, sizeUsd: t.sizeUsd, collateralUsd: t.collateralUsd, leverage: t.leverage, ...(t.pnlUsd !== undefined ? { pnlUsd: t.pnlUsd } : {}), status: "failed" };
     try {
-      const signed = t.turnkey ? await this.d.wallets.submitStampedSign(userId, t.turnkey.body, stamp!, { purpose: "perps" }) : await this.d.wallets.signSolana(userId, t.tx, undefined, { purpose: "perps" });
-      const r = await this.d.api.execute({ action: t.kind === "open" ? "increase-position" : "decrease-position", serializedTxBase64: signed });
+      const fee = t.outcryFeeUsd && this.d.fee ? [this.d.fee.treasury, treasuryUsdcAccount(this.d.fee.treasury)] : undefined;
+      const check = { purpose: "perps", ...(fee ? { allowTo: fee } : {}) };
+      const signed = t.turnkey ? await this.d.wallets.submitStampedSign(userId, t.turnkey.body, stamp!, check) : await this.d.wallets.signSolana(userId, t.tx, undefined, check);
+      const action = t.kind === "open" ? "increase-position" : "decrease-position";
+      // A signed transaction can only land once, so re-sending the same one through our RPC is safe.
+      const r = await this.d.api.execute({ action, serializedTxBase64: signed }).catch(async (e) => {
+        if (!fee || !this.d.rpc) throw e;
+        return { action, txid: await this.d.rpc.send(signed) };
+      });
       trade.signature = r.txid;
       trade.status = r.txid ? "sent" : "failed";
       if (!r.txid) trade.error = "Jupiter didn't return a transaction id";
@@ -469,7 +492,7 @@ export class LivePerps {
     if (trade.status === "sent" && t.kind === "open") this.d.onVolume?.(userId, t.collateralUsd);
     const what = `${t.kind === "open" ? "OPENED" : "CLOSED"} ${t.asset} ${t.side.toUpperCase()} ${t.leverage.toFixed(1)}x · $${t.sizeUsd.toFixed(2)}`;
     this.d.notify?.(userId, trade.status === "sent" ? `✅ ${what}${trade.signature ? `\nhttps://solscan.io/tx/${trade.signature}` : ""}` : `⚠️ ${what} failed: ${trade.error ?? "unknown"}`);
-    this.d.audit.append(`user:${userId}`, trade.status === "sent" ? "live.perp_sent" : "live.perp_failed", { ticket: t.id, kind: t.kind, asset: t.asset, side: t.side, sizeUsd: t.sizeUsd, leverage: t.leverage, signature: trade.signature, error: trade.error, approval: t.turnkey ? "turnkey-passkey" : approval });
+    this.d.audit.append(`user:${userId}`, trade.status === "sent" ? "live.perp_sent" : "live.perp_failed", { ticket: t.id, kind: t.kind, ...(t.outcryFeeUsd ? { outcryFeeUsd: t.outcryFeeUsd } : {}), asset: t.asset, side: t.side, sizeUsd: t.sizeUsd, leverage: t.leverage, signature: trade.signature, error: trade.error, approval: t.turnkey ? "turnkey-passkey" : approval });
     return trade;
   }
 }
