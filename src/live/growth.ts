@@ -180,6 +180,19 @@ export class Growth {
     return { rebateUsd, referralUsd };
   }
 
+  /**
+   * A fee Outcry collected in full (leverage: its perps fee or Phoenix builder fee, no
+   * Jupiter cut): the referrer gets REFERRAL_SHARE of it.
+   */
+  creditFee(userId: string, feeUsd: number) {
+    const ref = this.referredBy.get(userId);
+    if (!ref || !(feeUsd > 0)) return 0;
+    const r = feeUsd * REFERRAL_SHARE;
+    this.referralRewards.set(ref, (this.referralRewards.get(ref) ?? 0) + r);
+    this.lifetimeRewards.set(ref, (this.lifetimeRewards.get(ref) ?? 0) + r);
+    return r;
+  }
+
   /** A new user arrived through `referrerId`'s link (once; no self-referral). */
   setReferrer(userId: string, referrerId: string) {
     if (userId === referrerId || this.referredBy.has(userId)) return false;

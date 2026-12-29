@@ -299,7 +299,7 @@ export async function buildServer(opts: ServerOptions = {}) {
         maxLeverage: maxLeverageFromEnv(process.env),
         ...(perpsFee ? { fee: { ...perpsFee, resolveAlt: (t: string) => perpsRpc.lookupTable(t) }, rpc: perpsRpc } : {}),
         notify: (uid, text) => void telegram?.notify(uid, text),
-        onVolume: (uid, usd) => app.growth.recordTrade(uid, usd, 0),
+        onVolume: (uid, usd, fee) => { app.growth.recordTrade(uid, usd, 0); if (fee) app.growth.creditFee(uid, fee); },
       })
     : undefined;
   if (livePerps) orch.tools.perps = { live: livePerps, secured: (uid) => auth.hasPasskey(uid) };
@@ -330,7 +330,7 @@ export async function buildServer(opts: ServerOptions = {}) {
         mode: () => stockModeFromEnv(process.env),
         isAdmin: (uid) => { const h = app.users.get(uid).handle; return !!h && adminHandles().includes(h.toLowerCase()); },
         notify: (uid, text) => void telegram?.notify(uid, text),
-        onVolume: (uid, usd) => app.growth.recordTrade(uid, usd, 0),
+        onVolume: (uid, usd, size) => { app.growth.recordTrade(uid, usd, 0); const b = phoenixBuilderFromEnv(process.env); if (b?.feeBps && size) app.growth.creditFee(uid, (size * b.feeBps) / 10_000); },
       })
     : undefined;
   if (stockPerps) orch.tools.stockPerps = { live: stockPerps, secured: (uid) => auth.hasPasskey(uid) };

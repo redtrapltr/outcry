@@ -325,7 +325,7 @@ export class LivePerps {
       trades: Map<string, PerpTrade[]>;
       maxLeverage: number;
       notify?: (userId: string, text: string) => void;
-      onVolume?: (userId: string, usd: number) => void;
+      onVolume?: (userId: string, usd: number, outcryFeeUsd?: number) => void;
       /** Outcry's fee on opens (off when unset). */
       fee?: PerpsFeeConfig & { resolveAlt: (table: string) => Promise<string[]> };
       /** Fallback broadcast if Jupiter won't relay a transaction that carries the fee. */
@@ -541,7 +541,7 @@ export class LivePerps {
     if (!signWith) {
       const list = [...(this.d.trades.get(userId) ?? []), trade].slice(-300);
       this.d.trades.set(userId, list);
-      if (trade.status === "sent" && t.kind === "open") this.d.onVolume?.(userId, t.collateralUsd);
+      if (trade.status === "sent" && t.kind === "open") this.d.onVolume?.(userId, t.collateralUsd, t.outcryFeeUsd);
       const what = `${t.kind === "open" ? "OPENED" : "CLOSED"} ${t.asset} ${t.side.toUpperCase()} ${t.leverage.toFixed(1)}x · $${t.sizeUsd.toFixed(2)}`;
       this.d.notify?.(userId, trade.status === "sent" ? `✅ ${what}${trade.signature ? `\nhttps://solscan.io/tx/${trade.signature}` : ""}` : `⚠️ ${what} failed: ${trade.error ?? "unknown"}`);
     }

@@ -92,7 +92,7 @@ export class LiveStockPerps {
       mode: () => "on" | "admins" | "off";
       isAdmin: (userId: string) => boolean;
       notify?: (userId: string, text: string) => void;
-      onVolume?: (userId: string, usd: number) => void;
+      onVolume?: (userId: string, usd: number, sizeUsd?: number) => void;
       /** Refuse market orders expected to fill further than this from the mid price. */
       maxSlippagePct?: number;
     },
@@ -318,7 +318,7 @@ export class LiveStockPerps {
     const mainStep = t.steps.find((s) => s.kind === "order" || s.kind === "close" || s.kind === "withdraw");
     const trade: PerpTrade = { id: newId("pt"), at: nowIso(), kind: t.kind === "close" ? "close" : "open", asset: t.asset as never, side: t.side, sizeUsd: t.sizeUsd, collateralUsd: t.collateralUsd, leverage: t.leverage, ...(t.pnlUsd !== undefined ? { pnlUsd: t.pnlUsd } : {}), status: ok ? "sent" : "failed", ...(mainStep?.signature ? { signature: mainStep.signature } : {}), ...(error ? { error } : {}) };
     if (t.kind !== "withdraw") this.d.trades.set(t.userId, [...(this.d.trades.get(t.userId) ?? []), trade].slice(-300));
-    if (ok && t.kind === "open") this.d.onVolume?.(t.userId, t.collateralUsd);
+    if (ok && t.kind === "open") this.d.onVolume?.(t.userId, t.collateralUsd, t.sizeUsd);
     const what = t.kind === "withdraw" ? `MOVED $${(t.receiveUsd ?? 0).toFixed(2)} back to your wallet` : `${t.kind === "open" ? "OPENED" : "CLOSED"} ${t.asset} ${t.side.toUpperCase()} ${t.leverage.toFixed(1)}x · $${t.sizeUsd.toFixed(2)}`;
     this.d.notify?.(t.userId, ok ? `✅ ${what}` : `⚠️ ${what} failed: ${error}`);
     this.d.audit.append(`user:${t.userId}`, ok ? "live.stockperp_done" : "live.stockperp_failed", { ticket: t.id, kind: t.kind, asset: t.asset, side: t.side, sizeUsd: t.sizeUsd, steps: t.steps.map((s) => `${s.kind}:${s.status}${s.signature ? `:${s.signature}` : ""}`), error });
