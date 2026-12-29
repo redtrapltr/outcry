@@ -25,7 +25,7 @@ export class Persistence {
   constructor(
     readonly store: StateStore,
     private app: Outcry,
-    private parts: { router: ModelRouter; orch: Orchestrator; sessions: Map<string, string>; transcripts?: DirtyMap<unknown>; recaps?: Map<string, unknown>; auth?: AuthService; live?: LivePilot; telegram?: { links: Map<string, number> }; launcher?: { launches: Map<string, unknown> } },
+    private parts: { router: ModelRouter; orch: Orchestrator; sessions: Map<string, string>; transcripts?: DirtyMap<unknown>; recaps?: Map<string, unknown>; auth?: AuthService; live?: LivePilot; telegram?: { links: Map<string, number> }; launcher?: { launches: Map<string, unknown> }; extra?: Record<string, { obj: unknown; fields: string[] }> },
   ) {}
 
   private holders() {
@@ -48,6 +48,7 @@ export class Persistence {
       ...(this.parts.launcher ? { realLaunches: { obj: this.parts.launcher, fields: ["launches"] } } : {}),
       ...(this.parts.telegram ? { telegram: { obj: this.parts.telegram, fields: ["links"] } } : {}),
       ...(this.parts.live ? { live: { obj: this.parts.live, fields: ["trades", "withdrawals"] }, liveWallets: { obj: this.parts.live.wallets, fields: ["wallets"] } } : {}),
+      ...(this.parts.extra ?? {}),
     };
   }
 
@@ -71,6 +72,9 @@ export class Persistence {
   }
 
   /** Load the last snapshot. Returns what was restored. */
+  /** Saved sections not used by this run, written back unchanged on every save. */
+  private carried: Record<string, unknown> = {};
+
   async restore() {
     const { state, audit } = await this.store.load();
     // Take over as the only writer first: an older instance still running during a deploy stops saving.
@@ -89,6 +93,9 @@ export class Persistence {
     if (state) {
       const data = decode<Record<string, Record<string, unknown>>>(state);
       restore(this.holders(), data);
+      const known = new Set([...Object.keys(this.holders()), ...Object.keys(this.legacyHolders())]);
+      this.carried = Object.fromEntries(Object.entries(data).filter(([k]) => !known.has(k)));
+      if (Object.keys(this.carried).length) console.warn(`[outcry] keeping saved sections this run doesn't use: ${Object.keys(this.carried).join(", ")}`);
       // One-time move: collections still inside an old snapshot become rows (they're marked changed, so the next save writes them).
       restore(this.legacyHolders(), data);
       this.lastState = state;
@@ -120,7 +127,9 @@ export class Persistence {
   private async doFlush() {
     await Promise.resolve(); // always async, so `saving` is set before we finish
     try {
-      const state = encode(snapshot(this.holders()));
+      // Sections this run doesn't know about (a feature switched off, e.g. real money without its keys) are
+      // carried over from the loaded snapshot untouched, never dropped: wallet links must survive a bad boot.
+      const state = encode({ ...this.carried, ...snapshot(this.holders()) });
       const seq = this.app.audit.length;
       const sets = this.rowSets();
       const rows: Row[] = [];

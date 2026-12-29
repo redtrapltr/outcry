@@ -150,9 +150,10 @@ export class PrivateMarkets {
     if (!force && Date.now() - this.at < this.ttlMs && this.markets.size) return;
     this.loading ??= (async () => {
       const next = new Map<string, PrivateMarket>();
+      let failed = false;
       const pause = () => new Promise((r) => setTimeout(r, this.gapMs));
       // 1) Discover the PreStocks catalog and learn who issues the verified ones.
-      const catalog = await this.search("PreStocks").catch(() => [] as JupToken[]);
+      const catalog = await this.search("PreStocks").catch((e) => { this.lastError = (e as Error).message; failed = true; return [] as JupToken[]; });
       const issuers = new Set<string>(catalog.filter((t) => t.isVerified && PRESTOCKS_NAME.test(t.name ?? "") && t.id.startsWith("Pre") && t.dev).map((t) => t.dev!));
       this.issuerCount = issuers.size;
       this.catalogSize = catalog.length;
@@ -200,8 +201,13 @@ export class PrivateMarkets {
           });
         } catch (e) {
           this.lastError = (e as Error).message;
+          failed = true;
+          // Keep what we had for this company rather than dropping it.
+          const prev = this.markets.get(c.id);
+          if (prev) next.set(c.id, prev);
         }
       }
+      if (!failed) this.lastError = undefined;
       this.detect(next);
       if (next.size) { this.markets = next; this.at = Date.now(); }
     })().finally(() => { this.loading = undefined; });

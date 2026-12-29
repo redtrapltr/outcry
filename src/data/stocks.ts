@@ -9,9 +9,10 @@
  * - Prices: on-chain from Jupiter's price API (batched), with the last Nasdaq
  *   price from Twelve Data as a reference, and the US market status.
  */
+import { jupGet } from "./jupiter-http.js";
 import type { SimulatedMarket } from "./market.js";
 
-type FetchLike = (url: string) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
+type FetchLike = (url: string, init?: RequestInit) => Promise<{ ok: boolean; status: number; json(): Promise<unknown>; headers?: { get(name: string): string | null } }>;
 
 export interface StockSeed {
   ticker: string;
@@ -103,12 +104,12 @@ export class StockCatalog {
   ) {}
 
   private get f(): FetchLike {
-    return this.opts.fetch ?? ((u) => fetch(u, { signal: AbortSignal.timeout(8_000) }) as never);
+    return this.opts.fetch ?? ((u, init) => fetch(u, { ...init, signal: AbortSignal.timeout(8_000) }) as never);
   }
 
   start() {
-    // Resolve the seed list gently (one ticker every 4s) so Jupiter's free tier is never hammered.
-    this.timers.push(setInterval(() => void this.resolveNextSeed(), 4_000));
+    // Resolve the seed list gently (one ticker every 10s) so Jupiter's free tier is never hammered.
+    this.timers.push(setInterval(() => void this.resolveNextSeed(), 10_000));
     this.timers.push(setInterval(() => void this.pollPrices(), this.opts.priceEveryMs ?? 30_000));
     this.timers.push(setInterval(() => void this.pollNasdaqRef(), 20_000));
     for (const t of this.timers) t.unref?.();
@@ -156,6 +157,20 @@ export class StockCatalog {
     return found;
   }
 
+  /** After a restart: re-register the tokens found last time, so stocks work before Jupiter is asked again. */
+  rehydrate() {
+    for (const e of this.entries.values()) {
+      this.market.registerStock({ symbol: e.symbol, ticker: e.ticker, name: e.name, issuer: e.issuer, mint: e.mint, decimals: e.decimals }, e.onchainUsd);
+      const cur = this.byTicker.get(e.ticker);
+      if (!cur || (e.issuer === "xStocks" && cur.issuer !== "xStocks")) this.byTicker.set(e.ticker, e);
+    }
+    for (const [t, e] of this.byTicker) {
+      const seed = STOCK_SEED.find((s) => s.ticker === t);
+      this.market.setStockAlias(t, e.symbol, [seed?.name, ...(seed?.aliases ?? [])].filter(Boolean) as string[]);
+    }
+    return this.byTicker.size;
+  }
+
   /** Resolve a ticker to its verified xStocks / Ondo token(s) on Solana. */
   async resolve(ticker: string): Promise<StockEntry | undefined> {
     const T = ticker.toUpperCase();
@@ -166,7 +181,7 @@ export class StockCatalog {
     const candidates: StockEntry[] = [];
     for (const [suffix, issuer] of [["x", "xStocks"], ["on", "Ondo"]] as const) {
       const symbol = `${T.replace(".", "")}${suffix}`;
-      const r = await this.f(`https://lite-api.jup.ag/tokens/v2/search?query=${encodeURIComponent(symbol)}`);
+      const r = await jupGet(this.f, `https://lite-api.jup.ag/tokens/v2/search?query=${encodeURIComponent(symbol)}`);
       if (r.status === 429) throw new Error("Jupiter rate limit");
       if (!r.ok) continue;
       const rows = (await r.json()) as JupToken[];
@@ -199,7 +214,7 @@ export class StockCatalog {
     for (let i = 0; i < list.length; i += 50) {
       const chunk = list.slice(i, i + 50);
       try {
-        const r = await this.f(`https://lite-api.jup.ag/price/v3?ids=${chunk.map((e) => e.mint).join(",")}`);
+        const r = await jupGet(this.f, `https://lite-api.jup.ag/price/v3?ids=${chunk.map((e) => e.mint).join(",")}`);
         if (!r.ok) throw new Error(`Jupiter price ${r.status}`);
         const j = (await r.json()) as Record<string, { usdPrice?: number }>;
         for (const e of chunk) {

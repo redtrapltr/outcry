@@ -8,11 +8,12 @@
  * mint/freeze authority, creator (dev) and first-pool time for most tokens,
  * including fresh pump.fun ones.
  */
+import { jupGet } from "./jupiter-http.js";
 import type { SimulatedMarket, TokenRisk } from "./market.js";
 import { cleanSymbol } from "./pumpfeed.js";
 
 type RpcCall = (method: string, params: unknown[]) => Promise<unknown>;
-type FetchLike = (url: string) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
+type FetchLike = (url: string, init?: RequestInit) => Promise<{ ok: boolean; status: number; json(): Promise<unknown>; headers?: { get(name: string): string | null } }>;
 
 /** Base58 Solana address (32-44 chars). */
 export const MINT_RE = /\b[1-9A-HJ-NP-Za-km-z]{32,44}\b/g;
@@ -96,7 +97,7 @@ export class TokenLookup {
   }
 
   private get f(): FetchLike {
-    return this.opts.fetch ?? ((u) => fetch(u, { signal: AbortSignal.timeout(6_000) }) as never);
+    return this.opts.fetch ?? ((u, init) => fetch(u, { ...init, signal: AbortSignal.timeout(6_000) }) as never);
   }
 
   /** Make sure every mint in `text` is known to the market. Returns the mints that resolved. */
@@ -112,7 +113,7 @@ export class TokenLookup {
     if (known && (known.flags.includes("live") || Date.now() - (this.misses.get(`ok:${mint}`) ?? 0) < 30_000)) return true;
     if (Date.now() - (this.misses.get(mint) ?? 0) < 60_000) return !!known;
     try {
-      const r = await this.f(`https://lite-api.jup.ag/tokens/v2/search?query=${mint}`);
+      const r = await jupGet(this.f, `https://lite-api.jup.ag/tokens/v2/search?query=${mint}`, { priority: true });
       if (!r.ok) throw new Error(`Jupiter ${r.status}`);
       const rows = (await r.json()) as JupToken[];
       const t = Array.isArray(rows) ? rows.find((x) => x.id === mint) : undefined;

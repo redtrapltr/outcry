@@ -8,6 +8,7 @@
  * passkey (auth.ts); once secured, every ticket needs a passkey assertion.
  * State is saved to Postgres (DATABASE_URL) or a file (OUTCRY_STATE_FILE).
  */
+import { configureJupiter, jupGet, jupiterStatus } from "../data/jupiter-http.js";
 import { RealHistory } from "../data/history.js";
 import { LiveFeeds } from "../data/live.js";
 import { PumpPortalFeed } from "../data/pumpfeed.js";
@@ -30,7 +31,7 @@ import { RealLauncher } from "../live/launch.js";
 async function jupiterTokenInfo(mints: string[]): Promise<Record<string, TokenInfo>> {
   const out: Record<string, TokenInfo> = {};
   for (let i = 0; i < mints.length; i += 100) {
-    const r = await fetch(`https://lite-api.jup.ag/tokens/v2/search?query=${mints.slice(i, i + 100).join(",")}`, { signal: AbortSignal.timeout(8_000) });
+    const r = await jupGet((u, init) => fetch(u, { ...init, signal: AbortSignal.timeout(8_000) }), `https://lite-api.jup.ag/tokens/v2/search?query=${mints.slice(i, i + 100).join(",")}`, { priority: true });
     if (!r.ok) continue;
     for (const t of (await r.json()) as { id: string; symbol?: string; name?: string; decimals?: number; usdPrice?: number; icon?: string }[]) {
       out[t.id] = { symbol: t.symbol ?? t.id.slice(0, 4), name: t.name, decimals: t.decimals, usdPrice: t.usdPrice, icon: /^https:\/\//.test(t.icon ?? "") ? t.icon : undefined };
@@ -68,6 +69,8 @@ export interface ServerOptions {
 }
 
 export async function buildServer(opts: ServerOptions = {}) {
+  // One shared Jupiter request budget for the whole server (tests build with their own app and skip it).
+  if (!opts.app && !process.env.VITEST) configureJupiter({ apiKey: process.env.JUPITER_API_KEY, rpm: Number(process.env.JUPITER_RPM ?? 40) });
   const history = process.env.OUTCRY_REAL_HISTORY === "0" ? undefined : new RealHistory({ twelveDataKey: process.env.TWELVEDATA_API_KEY });
   const app = opts.app ?? createOutcry({
     mode: (process.env.OUTCRY_MODE as "paper" | "live") ?? "paper",
@@ -144,7 +147,7 @@ export async function buildServer(opts: ServerOptions = {}) {
   let spreadAlerts: SpreadAlerts | undefined;
   // Private markets: pre-IPO (PreStocks) and freshly listed tokenized shares, verified on Jupiter.
   const privateMarkets = new PrivateMarkets(async (query) => {
-    const r = await fetch(`https://api.jup.ag/tokens/v2/search?query=${encodeURIComponent(query)}`, { headers: process.env.JUPITER_API_KEY ? { "x-api-key": process.env.JUPITER_API_KEY } : {}, signal: AbortSignal.timeout(10_000) });
+    const r = await jupGet((u, init) => fetch(u, { ...init, signal: AbortSignal.timeout(10_000) }), `https://lite-api.jup.ag/tokens/v2/search?query=${encodeURIComponent(query)}`);
     if (!r.ok) throw new Error(`Jupiter token search ${r.status}`);
     return (await r.json()) as JupToken[];
   });
@@ -172,8 +175,11 @@ export async function buildServer(opts: ServerOptions = {}) {
     app.audit.append("system", "ipo.event", { companyId: e.companyId, kind: e.kind, text: e.text });
   };
   if (process.env.JUPITER_API_KEY) {
-    void privateMarkets.refresh().catch(() => undefined);
+    // First refresh after the saved copy is loaded (persistence restores within seconds).
+    setTimeout(() => void privateMarkets.refresh(true).catch(() => undefined), 20_000).unref();
     setInterval(() => void privateMarkets.refresh().catch(() => undefined), 30 * 60_000).unref();
+    // A refresh that hit Jupiter's limit comes back sooner.
+    setInterval(() => { if (privateMarkets.status().lastError) void privateMarkets.refresh(true).catch(() => undefined); }, 5 * 60_000).unref();
   }
 
   // Real-money pilot: Turnkey wallets + Jupiter swaps (only when the keys are set).
@@ -345,6 +351,7 @@ export async function buildServer(opts: ServerOptions = {}) {
       liveTrading: liveStatus,
       privateMarkets: privateMarkets.status(),
       earlyRounds: earlyRounds.status(),
+      jupiter: jupiterStatus(),
       leverage: { real: !!livePerps, maxLeverage: maxLeverageFromEnv(process.env), venue: "Jupiter Perps (SOL, BTC, ETH)", stocks: stockPerps ? { venue: "Phoenix", mode: stockModeFromEnv(process.env), lastError: stockPerps.lastError ?? null } : "off" },
       cardDeposits: onrampFromEnv(process.env)?.status() ?? "off (set ONRAMPER_API_KEY and ONRAMPER_PRIVATE_KEY)",
       realLaunches: { configured: !!launcher, pinata: pinataStatus, jito: process.env.JITO_BUNDLE_URL ? "custom" : "default block engine" },
@@ -354,8 +361,16 @@ export async function buildServer(opts: ServerOptions = {}) {
   });
   const store = opts.store === null ? undefined : opts.store ?? (await storeFromEnv());
   if (store) {
-    persistence = new Persistence(store, app, { router, orch, sessions: api.tokens, transcripts: api.transcripts, recaps: api.recaps, auth, live: livePilot, telegram, launcher });
+    persistence = new Persistence(store, app, {
+      router, orch, sessions: api.tokens, transcripts: api.transcripts, recaps: api.recaps, auth, live: livePilot, telegram, launcher,
+      // Jupiter lookups kept across restarts, so Pre-IPO and tokenized stocks work right away.
+      extra: {
+        ...(stocks ? { stockTokens: { obj: stocks, fields: ["entries"] } } : {}),
+        privateMarkets: { obj: privateMarkets, fields: ["markets", "at", "catalogSize", "issuerCount"] },
+      },
+    });
     const r = await persistence.restore();
+    stocks?.rehydrate();
     // Launch tickets that were launched for real before tickets were closed automatically.
     for (const l of launcher?.launches.values() ?? []) {
       const t = l.status === "confirmed" ? app.desk.tickets.get(l.ticketId) : undefined;

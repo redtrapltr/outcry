@@ -8,11 +8,12 @@
  * - Candles: real history from RealHistory, cached and refreshed in the
  *   background; the simulation is used until the first fetch lands.
  */
+import { jupGet } from "./jupiter-http.js";
 import type { Timeframe } from "../core/types.js";
 import type { HistoryProvider } from "./history.js";
 import type { Candle, LiveOverlay } from "./market.js";
 
-type FetchLike = (url: string) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
+type FetchLike = (url: string, init?: RequestInit) => Promise<{ ok: boolean; status: number; json(): Promise<unknown>; headers?: { get(name: string): string | null } }>;
 
 const CRYPTO: Record<string, string> = { SOL: "SOLUSDT", ETH: "ETHUSDT", BTC: "BTCUSDT" };
 const STOCKS: Record<string, string> = { AAPLx: "AAPL", TSLAx: "TSLA", NVDAon: "NVDA", SPYon: "SPY" };
@@ -43,7 +44,7 @@ export class LiveFeeds implements LiveOverlay {
   ) {}
 
   private get f(): FetchLike {
-    return this.opts.fetch ?? ((u) => fetch(u, { signal: AbortSignal.timeout(8_000) }) as never);
+    return this.opts.fetch ?? ((u, init) => fetch(u, { ...init, signal: AbortSignal.timeout(8_000) }) as never);
   }
 
   start() {
@@ -120,7 +121,7 @@ export class LiveFeeds implements LiveOverlay {
 
   private async pollJupiterSol() {
     try {
-      const r = await this.f(`https://lite-api.jup.ag/price/v3?ids=${Object.values(JUP_FALLBACK).join(",")}`);
+      const r = await jupGet(this.f, `https://lite-api.jup.ag/price/v3?ids=${Object.values(JUP_FALLBACK).join(",")}`);
       if (!r.ok) return;
       const j = (await r.json()) as Record<string, { usdPrice?: number }>;
       for (const [sym, mint] of Object.entries(JUP_FALLBACK)) {

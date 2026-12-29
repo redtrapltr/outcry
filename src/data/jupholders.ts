@@ -8,9 +8,10 @@
  * May 2026). The single top wallet isn't in Jupiter's data: it's measured
  * on-chain (Helius) right before an agent buys.
  */
+import { jupGet } from "./jupiter-http.js";
 import type { SimulatedMarket } from "./market.js";
 
-type FetchLike = (url: string) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
+type FetchLike = (url: string, init?: RequestInit) => Promise<{ ok: boolean; status: number; json(): Promise<unknown>; headers?: { get(name: string): string | null } }>;
 
 interface JupRow {
   id: string;
@@ -51,11 +52,11 @@ export class JupiterHolderPoller {
   ) {}
 
   private get f(): FetchLike {
-    return this.opts.fetch ?? ((u) => fetch(u, { signal: AbortSignal.timeout(6_000) }) as never);
+    return this.opts.fetch ?? ((u, init) => fetch(u, { ...init, signal: AbortSignal.timeout(6_000) }) as never);
   }
 
   start() {
-    this.timer = setInterval(() => void this.poll(), this.opts.everyMs ?? 5_000);
+    this.timer = setInterval(() => void this.poll(), this.opts.everyMs ?? 15_000);
     this.timer.unref?.();
     return this;
   }
@@ -84,7 +85,7 @@ export class JupiterHolderPoller {
     try {
       this.calls++;
       this.lastCallAt = Date.now();
-      const r = await this.f(`https://lite-api.jup.ag/tokens/v2/search?query=${mints.join(",")}`);
+      const r = await jupGet(this.f, `https://lite-api.jup.ag/tokens/v2/search?query=${mints.join(",")}`);
       if (r.status === 429) {
         this.backoffUntil = Date.now() + 30_000;
         throw new Error("Jupiter 429 (rate limited), pausing 30s");
