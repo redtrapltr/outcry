@@ -34,6 +34,14 @@ describe("Coinbase Onramp", () => {
     await expect(new CoinbaseOnramp({ keyId: "k", keySecret: SECRET }, f).buyUrl({ address: ADDR, asset: "sol", fiat: "usd", amount: 10, userRef: "u" })).rejects.toThrow(/unsupported country.*other card option/);
   });
 
+  it("still opens the checkout if the return link isn't on Coinbase's domain allowlist", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const f = (async (_u: string, init: RequestInit) => { const b = JSON.parse(String(init.body)); bodies.push(b); return b.redirectUrl ? new Response(JSON.stringify({ errorMessage: "redirectUrl not allowed" }), { status: 400 }) : new Response(JSON.stringify({ session: { onrampUrl: "https://pay.coinbase.com/buy?sessionToken=t2" } }), { status: 201 }); }) as unknown as typeof fetch;
+    const url = await new CoinbaseOnramp({ keyId: "k", keySecret: SECRET }, f).buyUrl({ address: ADDR, asset: "usdc", fiat: "eur", amount: 25, userRef: "u", redirectUrl: "https://x.onrender.com/terminal.html?funded=1" });
+    expect(url).toBe("https://pay.coinbase.com/buy?sessionToken=t2");
+    expect(bodies.map((b) => !!b.redirectUrl)).toEqual([true, false]);
+  });
+
   it("is listed first (cheaper) next to MoonPay, and off without keys", () => {
     expect(onrampsFromEnv({} as never)).toEqual([]);
     const both = onrampsFromEnv({ CDP_API_KEY_ID: "k", CDP_API_KEY_SECRET: SECRET, MOONPAY_API_KEY: "pk_live_x", MOONPAY_SECRET_KEY: "sk" } as never);

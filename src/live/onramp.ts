@@ -235,8 +235,16 @@ export class CoinbaseOnramp {
       ...(o.redirectUrl ? { redirectUrl: o.redirectUrl } : {}),
       ...(ip ? { clientIp: ip } : {}),
     };
-    const r = await this.f(`https://${host}${path}`, { method: "POST", headers: { authorization: `Bearer ${cdpJwt(this.cfg, "POST", host, path)}`, "content-type": "application/json" }, body: JSON.stringify(body) });
-    const j = (await r.json().catch(() => ({}))) as { session?: { onrampUrl?: string }; errorMessage?: string; message?: string };
+    const post = async (b: Record<string, unknown>) => {
+      const r = await this.f(`https://${host}${path}`, { method: "POST", headers: { authorization: `Bearer ${cdpJwt(this.cfg, "POST", host, path)}`, "content-type": "application/json" }, body: JSON.stringify(b) });
+      return { r, j: (await r.json().catch(() => ({}))) as { session?: { onrampUrl?: string }; errorMessage?: string; message?: string } };
+    };
+    let { r, j } = await post(body);
+    // The return link must be on the domain allowlist in CDP Portal; if it isn't, still open the checkout.
+    if (!r.ok && r.status < 500 && body.redirectUrl) {
+      const { redirectUrl: _drop, ...rest } = body;
+      ({ r, j } = await post(rest));
+    }
     if (!r.ok || !j.session?.onrampUrl) throw new Error(`Coinbase couldn't start the checkout (${r.status}${j.errorMessage || j.message ? `: ${j.errorMessage ?? j.message}` : ""}). Try the other card option.`);
     return j.session.onrampUrl;
   }
