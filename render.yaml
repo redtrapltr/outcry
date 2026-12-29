@@ -4,7 +4,7 @@ services:
   - type: web
     name: outcry
     runtime: node
-    plan: free            # free instances sleep after 15 min idle (agents pause); Starter keeps them running
+    plan: starter         # paid: always on (free instances sleep after 15 min idle and pause agents)
     region: frankfurt
     buildCommand: npm ci && npm run build:web
     startCommand: npm start
