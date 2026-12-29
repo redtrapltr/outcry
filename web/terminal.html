@@ -2650,7 +2650,7 @@ function injectedWallet() {
 }
 async function openFund(opts = {}) {
   const { body, close } = sheet('Add money');
-  let poll = null, start = null, amount = Math.max(100, opts.amountUsd || 0), fiat = fiatGuess();
+  let poll = null, start = null, amount = Math.max(10, Math.min(5000, opts.amountUsd || 25)), fiat = fiatGuess(), prov = null;
   const stop = () => { if (poll) clearInterval(poll); poll = null; };
   const arrived = (s, got) => {
     stop();
@@ -2706,19 +2706,29 @@ async function openFund(opts = {}) {
     }
     start = start || holdings(s);
     const addr = s.wallet.address;
-    const ramp = s.onramp;
+    const ramps = s.onramps?.length ? s.onramps : (s.onramp ? [s.onramp] : []);
+    if (!prov || !ramps.some(r => r.provider === prov)) prov = ramps[0]?.provider || null;
+    const ramp = ramps.find(r => r.provider === prov) || null;
+    const RAMP = {
+      coinbase: { name: 'Coinbase', pct: 0.025, min: 0, from: 5, note: 'About 2.5%. You sign in with your Coinbase account (in the US you can also pay as a guest with Apple Pay).' },
+      moonpay: { name: 'MoonPay', pct: 0.045, min: 4, from: 20, note: 'Any card, no account needed. The first time, MoonPay checks your ID (about 2 minutes).' },
+      onramper: { name: 'Onramper', pct: 0.045, min: 4, from: 20, note: 'Onramper picks the provider with the best price and lightest checks where you live.' },
+    };
+    const R = p => RAMP[p] || RAMP.moonpay;
+    if (ramp && amount < R(prov).from) amount = R(prov).from;
     const wallet = injectedWallet();
     let wAmt = opts.amountUsd && opts.amountUsd <= 100 ? opts.amountUsd : 25;
     body.innerHTML = `<div class="lw fund">
       <p class="meta" style="margin:0">Money goes straight into <b>your own</b> Solana wallet. Pick whichever is easier for you.</p>
       ${ramp ? `<section class="lw-card">
         <div class="lw-row"><b>💳 Card, Apple Pay or Google Pay</b><span class="lw-pill">Easiest</span></div>
-        <span class="meta">${ramp.provider === 'onramper' ? 'Pay in your currency and receive SOL or USDC in a few minutes. Onramper picks the provider with the best price and lightest checks where you live (Revolut, Stripe, MoonPay and others); small first purchases often need only a few details. Fees are shown before you pay.' : 'Pay in your currency and receive SOL in a few minutes. The first time, MoonPay checks your ID (about 2 minutes). Their fee is shown before you pay.'}</span>
-        <div class="fund-amts" role="group" aria-label="Amount">${[50, 100, 250, 500].map(a => `<button type="button" class="fund-amt ${a === amount ? 'on' : ''}" data-amt="${a}">${a}</button>`).join('')}<input class="fund-other" type="number" inputmode="numeric" min="20" max="5000" placeholder="Other" aria-label="Other amount"></div>
+        ${ramps.length > 1 ? `<div class="fund-amts fund-provs" role="group" aria-label="Pay with">${ramps.map(r => `<button type="button" class="fund-amt ${r.provider === prov ? 'on' : ''}" data-prov="${esc(r.provider)}">${esc(R(r.provider).name)} · ${(R(r.provider).pct * 100).toFixed(1)}%</button>`).join('')}</div>` : ''}
+        <span class="meta" data-provnote>${esc(R(prov).note)} You receive SOL or USDC in a few minutes.</span>
+        <div class="fund-amts" role="group" aria-label="Amount">${[10, 25, 50, 100, 250].map(a => `<button type="button" class="fund-amt ${a === amount ? 'on' : ''}" data-amt="${a}" ${a < R(prov).from ? 'hidden' : ''}>${a}</button>`).join('')}<input class="fund-other" type="number" inputmode="numeric" min="${R(prov).from}" max="5000" placeholder="Other" aria-label="Other amount"></div>
         <div class="fund-row"><label class="fund-cur">Currency <select data-fiat>${['usd', 'eur', 'gbp'].map(f => `<option value="${f}" ${f === fiat ? 'selected' : ''}>${f.toUpperCase()}</option>`).join('')}</select></label><label class="fund-cur">Receive <select data-asset><option value="usdc">USDC (dollar)</option><option value="sol">SOL</option></select></label></div>
         <div class="fund-fee" data-fee></div>
         <button class="btn btn-primary lw-go" type="button" data-buy>Buy ${FIAT_SIGN[fiat]}${amount} with card</button>
-        <span class="meta fund-fine">Payment and checks by ${ramp.provider === 'onramper' ? 'the provider you pick in Onramper' : 'MoonPay'}${ramp.sandbox ? ' · <b>TEST MODE, no real money</b>' : ''}. Outcry never sees your card.</span>
+        <span class="meta fund-fine">Payment and checks by ${ramp.provider === 'onramper' ? 'the provider you pick in Onramper' : esc(R(prov).name)}${ramp.sandbox ? ' · <b>TEST MODE, no real money</b>' : ''}. Outcry never sees your card.</span>
       </section>` : ''}
       <section class="lw-card" data-wpay>
         <div class="lw-row"><b>👛 Pay from your crypto wallet</b>${ramp ? '' : '<span class="lw-pill">Fastest</span>'}</div>
@@ -2739,23 +2749,35 @@ async function openFund(opts = {}) {
     import('./qr.js').then(m => m.qrSvg(addr)).then(svg => { const q = body.querySelector('.fund-qr'); if (q) q.innerHTML = svg; }).catch(() => { body.querySelector('.fund-qr')?.remove(); });
     const waiting = () => { const w = body.querySelector('.fund-wait'); if (w) w.hidden = false; watch(); };
     const buyBtn = body.querySelector('[data-buy]');
-    // Card providers charge about 4.5% with a minimum of about 4 in the currency; Outcry adds nothing.
+    // Coinbase about 2.5%; MoonPay / Onramper about 4.5% with a minimum of about 4. Outcry adds nothing.
     const label = () => {
-      if (buyBtn) buyBtn.textContent = `Buy ${FIAT_SIGN[fiat]}${amount} with card`;
-      const fee = Math.max(4, amount * 0.045), f = body.querySelector('[data-fee]');
-      if (f) f.innerHTML = `Card fee about <b>${FIAT_SIGN[fiat]}${fee.toFixed(2)}</b> (${(fee / amount * 100).toFixed(1)}%), charged by ${ramp?.provider === 'onramper' ? 'the provider' : 'MoonPay'}. Outcry adds nothing.${amount < 100 ? ' From 100 the fee is a smaller share.' : ''} Paying from a crypto wallet or an exchange is almost free.`;
+      const r = R(prov);
+      if (buyBtn) buyBtn.textContent = `Buy ${FIAT_SIGN[fiat]}${amount} with ${prov === 'coinbase' ? 'Coinbase' : 'card'}`;
+      const fee = Math.max(r.min, amount * r.pct), f = body.querySelector('[data-fee]');
+      if (f) f.innerHTML = `Fee about <b>${FIAT_SIGN[fiat]}${fee.toFixed(2)}</b> (${(fee / amount * 100).toFixed(1)}%), charged by ${prov === 'onramper' ? 'the provider' : r.name}. Outcry adds nothing.${r.min && amount < 90 ? ` ${r.name}'s minimum fee makes small amounts expensive.` : ''} Paying from a crypto wallet or an exchange is almost free.`;
     };
     label();
     body.querySelectorAll('[data-amt]').forEach(b => b.onclick = () => { amount = Number(b.dataset.amt); body.querySelectorAll('[data-amt]').forEach(x => x.classList.toggle('on', x === b)); body.querySelector('.fund-other').value = ''; label(); });
     const other = body.querySelector('.fund-other');
     if (other) other.oninput = () => { const v = Math.round(Number(other.value)); if (v > 0) { amount = v; body.querySelectorAll('[data-amt]').forEach(x => x.classList.remove('on')); label(); } };
     const fs = body.querySelector('[data-fiat]'); if (fs) fs.onchange = () => { fiat = fs.value; label(); };
+    body.querySelectorAll('[data-prov]').forEach(b => b.onclick = () => {
+      prov = b.dataset.prov;
+      body.querySelectorAll('[data-prov]').forEach(x => x.classList.toggle('on', x === b));
+      const r = R(prov), n = body.querySelector('[data-provnote]');
+      if (n) n.textContent = `${r.note} You receive SOL or USDC in a few minutes.`;
+      body.querySelectorAll('[data-amt]').forEach(x => { x.hidden = Number(x.dataset.amt) < r.from; });
+      if (other) other.min = r.from;
+      if (amount < r.from) { amount = r.from; body.querySelectorAll('[data-amt]').forEach(x => x.classList.toggle('on', Number(x.dataset.amt) === amount)); }
+      const fine = body.querySelector('.fund-fine'); if (fine) fine.innerHTML = fine.innerHTML.replace(/Payment and checks by [^·.]+/, `Payment and checks by ${prov === 'onramper' ? 'the provider you pick in Onramper' : r.name}`);
+      label();
+    });
     if (buyBtn) buyBtn.onclick = async () => {
-      if (amount < 20 || amount > 5000) return toast('Pick an amount between 20 and 5,000');
+      if (amount < R(prov).from || amount > 5000) return toast(`Pick an amount between ${R(prov).from} and 5,000`);
       const win = window.open('about:blank', '_blank'); // open now so the browser doesn't block it
       buyBtn.disabled = true; buyBtn.textContent = 'Opening checkout…';
       try {
-        const r = await api(`/api/live/onramp?amount=${amount}&fiat=${fiat}&asset=${body.querySelector('[data-asset]').value}`);
+        const r = await api(`/api/live/onramp?amount=${amount}&fiat=${fiat}&asset=${body.querySelector('[data-asset]').value}&provider=${encodeURIComponent(prov)}`);
         if (win) win.location.href = r.url; else location.href = r.url;
         waiting();
       } catch (e) { win?.close(); toast(e.message); }
@@ -3004,6 +3026,7 @@ async function openAdmin() {
         <span class="meta">${cardOn ? `✓ On through ${esc(card.provider === 'moonpay' ? 'MoonPay' : 'Onramper')}${card.sandbox ? ' (test mode, no real money)' : ''}. Outcry adds no fee.` : 'Off. To switch on card, Apple Pay and Google Pay with MoonPay:'}</span>
         ${cardOn ? '' : `<ol class="adm-steps"><li>Sign up as a partner at moonpay.com (Business). They review the business first.</li><li>In the MoonPay dashboard, leave the partner / ecosystem fee at 0%.</li><li>Copy the publishable key (pk_live_…) and secret key (sk_live_…).</li><li>In Render → Environment add <code>MOONPAY_API_KEY</code> and <code>MOONPAY_SECRET_KEY</code>, then save.</li></ol>`}
         <details class="adm-more"><summary>Onramper instead (paid, more providers)</summary>
+          <span class="meta">Coinbase Onramp (about 2.5%, free to integrate): <code>CDP_API_KEY_ID</code> and <code>CDP_API_KEY_SECRET</code> from portal.cdp.coinbase.com. Shown first when set, next to MoonPay.</span>
           <span class="meta">Onramper keys take over from MoonPay when set: <code>ONRAMPER_API_KEY</code> and <code>ONRAMPER_PRIVATE_KEY</code>. Make the signing keys here and email the public one to support@onramper.com.</span>
           <button class="btn" type="button" data-mkkeys>Make signing keys</button><div data-keys></div>
         </details>

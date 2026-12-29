@@ -60,7 +60,9 @@ export interface HandlerOptions {
   /** Real-money stock leverage (Phoenix), when live trading is configured. */
   stockPerps?: import("../live/stockperps.js").LiveStockPerps;
   /** Card on-ramp (MoonPay) into the user's real wallet. */
-  onramp?: import("../live/onramp.js").Onramp;
+  onramp?: import("../live/onramp.js").AnyOnramp;
+  /** Every configured card provider, cheapest first (overrides `onramp`). */
+  onramps?: import("../live/onramp.js").AnyOnramp[];
   /** Real pump.fun launches (PumpPortal + Jito), when live trading is configured. */
   launcher?: import("../live/launch.js").RealLauncher;
   /** Telegram alerts, when a bot is configured. */
@@ -384,7 +386,7 @@ export function createHandlers(app: Outcry, orch: Orchestrator, router: ModelRou
       try { portfolio = await opts.live.portfolio(uid); } catch (e) { portfolioError = (e as Error).message; }
     }
     const reclaimable = st.wallet ? await opts.live.reclaimable(uid).catch(() => null) : null;
-    return { ...st, onramp: opts.onramp?.status() ?? null, portfolio, portfolioError, reclaimable, trades: opts.live.history(uid).slice(0, 30), withdrawals: opts.live.withdrawalHistory(uid).slice(0, 20) };
+    return { ...st, onramp: ramps()[0]?.status() ?? null, onramps: ramps().map((r) => r.status()), portfolio, portfolioError, reclaimable, trades: opts.live.history(uid).slice(0, 30), withdrawals: opts.live.withdrawalHistory(uid).slice(0, 20) };
   });
   // --- leverage (perps): paper always, real money through Jupiter Perps -------------
   const maxLeverage = maxLeverageFromEnv(typeof process !== "undefined" ? process.env : {});
@@ -804,16 +806,25 @@ export function createHandlers(app: Outcry, orch: Orchestrator, router: ModelRou
     const b = z.object({ to: z.string().min(32).max(64), token: z.string().min(2).max(64), amount: z.number().positive().optional(), max: z.boolean().optional() }).parse(body);
     return live().prepareWithdrawal(uid, secured(uid), b);
   });
+  const ramps = () => opts.onramps ?? (opts.onramp ? [opts.onramp] : []);
   // Buy SOL/USDC with a card, Apple Pay or Google Pay, delivered straight to the user's own wallet.
-  route("GET", "/api/live/onramp", ({ uid, query, meta }) => {
-    if (!opts.onramp) throw new HttpError(501, "Card deposits aren't switched on yet. You can still send SOL from any exchange or wallet.");
-    const q = z.object({ amount: z.coerce.number().min(20).max(5000).default(50), fiat: z.enum(["usd", "eur", "chf", "gbp"]).default("usd"), asset: z.enum(["sol", "usdc"]).default("sol") }).parse(query);
+  route("GET", "/api/live/onramp", async ({ uid, query, meta }) => {
+    if (!ramps().length) throw new HttpError(501, "Card deposits aren't switched on yet. You can still send SOL from any exchange or wallet.");
+    const q = z.object({ amount: z.coerce.number().min(5).max(5000).default(25), fiat: z.enum(["usd", "eur", "chf", "gbp"]).default("usd"), asset: z.enum(["sol", "usdc"]).default("sol"), provider: z.string().optional() }).parse(query);
+    const ramp = ramps().find((r) => r.provider === q.provider) ?? ramps()[0]!;
+    // MoonPay and Onramper need at least 20; Coinbase takes smaller amounts.
+    if (ramp.provider !== "coinbase" && q.amount < 20) throw new HttpError(400, `${ramp.provider === "moonpay" ? "MoonPay" : "Card"} purchases start at 20`);
     const w = live().status(uid, secured(uid)).wallet;
     if (!w) throw new HttpError(409, "Create your real wallet first, then add funds to it.");
     const origin = (process.env.OUTCRY_PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || "").replace(/\/$/, "");
-    const url = opts.onramp.buyUrl({ address: w.address, asset: q.asset, fiat: q.fiat, amount: q.amount, userRef: uid, redirectUrl: origin ? `${origin}/terminal.html?funded=1` : undefined, ip: meta.ip });
-    app.audit.append(`user:${uid}`, "live.onramp_opened", { provider: opts.onramp.provider, amount: q.amount, fiat: q.fiat, asset: q.asset });
-    return { url, provider: opts.onramp.provider, address: w.address };
+    let url: string;
+    try {
+      url = await ramp.buyUrl({ address: w.address, asset: q.asset, fiat: q.fiat, amount: q.amount, userRef: uid, redirectUrl: origin ? `${origin}/terminal.html?funded=1` : undefined, ip: meta.ip });
+    } catch (e) {
+      throw new HttpError(502, (e as Error).message);
+    }
+    app.audit.append(`user:${uid}`, "live.onramp_opened", { provider: ramp.provider, amount: q.amount, fiat: q.fiat, asset: q.asset });
+    return { url, provider: ramp.provider, address: w.address };
   });
   // Wallet backup: the browser makes a one-time key; Turnkey encrypts the phrase / key to it.
   // The server only relays the encrypted bundle. Needs the account passkey (or the wallet passkey).

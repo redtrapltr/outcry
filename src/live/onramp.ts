@@ -170,3 +170,94 @@ export function onrampFromEnv(env: NodeJS.ProcessEnv = process.env): Onramp | un
   if (!apiKey || !secretKey) return undefined;
   return new MoonPayOnramp({ apiKey, secretKey, baseUrl: env.MOONPAY_BASE_URL?.trim() || undefined, ipMatch: env.MOONPAY_IP_MATCH !== "0" });
 }
+
+// ---------------------------------------------------------------------------
+// Coinbase Onramp (Coinbase Developer Platform). Free to integrate; card about 2.5%.
+// Outside the US the buyer signs in with a Coinbase account (guest Apple Pay is US-only).
+// The server asks Coinbase for a single-use checkout link bound to the user's wallet,
+// amount and IP; the coins land straight in the user's own wallet.
+// ---------------------------------------------------------------------------
+
+export interface CoinbaseConfig {
+  /** CDP API key id (the "name"/id shown when the key is created). */
+  keyId: string;
+  /** CDP API key secret: Ed25519 (base64, the default for new keys) or an EC PEM (ES256). */
+  keySecret: string;
+  /** Test transactions with no real money (partnerUserRef gets the "sandbox-" prefix). */
+  sandbox?: boolean;
+  host?: string;
+}
+
+const b64url = (b: Buffer | string) => Buffer.from(b).toString("base64url");
+
+/** CDP API key → Node key object (Ed25519 base64 seed+public, or EC PEM). */
+export function cdpKey(secret: string) {
+  const s = secret.trim().replace(/\\n/g, "\n");
+  if (s.includes("BEGIN")) return { key: createPrivateKey(s), alg: "ES256" as const };
+  const raw = Buffer.from(s, "base64");
+  if (raw.length !== 64 && raw.length !== 32) throw new Error("CDP key secret should be an Ed25519 key (base64) or an EC private key (PEM)");
+  const der = Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), raw.subarray(0, 32)]);
+  return { key: createPrivateKey({ key: der, format: "der", type: "pkcs8" }), alg: "EdDSA" as const };
+}
+
+/** A CDP bearer JWT for one request (`METHOD host/path`), valid 2 minutes. */
+export function cdpJwt(cfg: { keyId: string; keySecret: string }, method: string, host: string, path: string, now = Math.floor(Date.now() / 1000), nonce = randomUUID().replace(/-/g, "")) {
+  const { key, alg } = cdpKey(cfg.keySecret);
+  const head = b64url(JSON.stringify({ alg, kid: cfg.keyId, typ: "JWT", nonce }));
+  const body = b64url(JSON.stringify({ sub: cfg.keyId, iss: "cdp", nbf: now, exp: now + 120, uri: `${method} ${host}${path}` }));
+  const input = `${head}.${body}`;
+  const sig = alg === "EdDSA" ? sign(null, Buffer.from(input), key) : sign("sha256", Buffer.from(input), { key, dsaEncoding: "ieee-p1363" });
+  return `${input}.${b64url(sig)}`;
+}
+
+export class CoinbaseOnramp {
+  readonly provider = "coinbase";
+  constructor(private cfg: CoinbaseConfig, private f: typeof fetch = fetch) {
+    cdpKey(cfg.keySecret); // fail fast on a bad key
+  }
+
+  get sandbox() {
+    return !!this.cfg.sandbox;
+  }
+
+  async buyUrl(o: { address: string; asset: OnrampAsset; fiat: OnrampFiat; amount: number; userRef: string; redirectUrl?: string; ip?: string }) {
+    const host = this.cfg.host ?? "api.cdp.coinbase.com", path = "/platform/v2/onramp/sessions";
+    const ip = canonicalIp(o.ip);
+    const body = {
+      purchaseCurrency: o.asset === "usdc" ? "USDC" : "SOL",
+      destinationNetwork: "solana",
+      destinationAddress: o.address,
+      paymentAmount: o.amount.toFixed(2),
+      paymentCurrency: o.fiat.toUpperCase(),
+      partnerUserRef: `${this.sandbox ? "sandbox-" : ""}${o.userRef}`.slice(0, 49),
+      ...(o.redirectUrl ? { redirectUrl: o.redirectUrl } : {}),
+      ...(ip ? { clientIp: ip } : {}),
+    };
+    const r = await this.f(`https://${host}${path}`, { method: "POST", headers: { authorization: `Bearer ${cdpJwt(this.cfg, "POST", host, path)}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+    const j = (await r.json().catch(() => ({}))) as { session?: { onrampUrl?: string }; errorMessage?: string; message?: string };
+    if (!r.ok || !j.session?.onrampUrl) throw new Error(`Coinbase couldn't start the checkout (${r.status}${j.errorMessage || j.message ? `: ${j.errorMessage ?? j.message}` : ""}). Try the other card option.`);
+    return j.session.onrampUrl;
+  }
+
+  status() {
+    return { provider: this.provider, sandbox: this.sandbox };
+  }
+}
+
+export type AnyOnramp = Onramp | CoinbaseOnramp;
+
+/** Every configured card provider, cheapest first (Coinbase ~2.5%, then Onramper / MoonPay ~4.5%). */
+export function onrampsFromEnv(env: NodeJS.ProcessEnv = process.env): AnyOnramp[] {
+  const out: AnyOnramp[] = [];
+  const id = env.CDP_API_KEY_ID?.trim() || env.CDP_API_KEY_NAME?.trim(), secret = env.CDP_API_KEY_SECRET?.trim();
+  if (id && secret) {
+    try {
+      out.push(new CoinbaseOnramp({ keyId: id, keySecret: secret, sandbox: env.COINBASE_ONRAMP_SANDBOX === "1" }));
+    } catch (e) {
+      console.error("[outcry] CDP_API_KEY_SECRET is not a valid CDP key:", (e as Error).message);
+    }
+  }
+  const other = onrampFromEnv(env);
+  if (other) out.push(other);
+  return out;
+}

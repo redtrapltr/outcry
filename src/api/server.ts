@@ -16,7 +16,7 @@ import { LiveFeeds } from "../data/live.js";
 import { PumpPortalFeed } from "../data/pumpfeed.js";
 import { TokenLookup } from "../data/lookup.js";
 import { turnkeyFromEnv } from "../wallet/turnkey.js";
-import { onrampFromEnv } from "../live/onramp.js";
+import { onrampsFromEnv } from "../live/onramp.js";
 import { PrivateMarkets, type JupToken } from "../live/private.js";
 import { EarlyRounds } from "../live/early.js";
 import { LivePerps, jupiterPerpsApi, maxLeverageFromEnv } from "../live/perps.js";
@@ -371,7 +371,7 @@ export async function buildServer(opts: ServerOptions = {}) {
     earlyRounds,
     perps: livePerps,
     stockPerps,
-    onramp: onrampFromEnv(process.env),
+    onramps: onrampsFromEnv(process.env),
     launcher,
     telegram,
     // Only claim a real market while real data is actually arriving.
@@ -387,7 +387,7 @@ export async function buildServer(opts: ServerOptions = {}) {
       fees: { perpsBps: perpsFeeFromEnv(process.env)?.bps ?? 0, phoenixBuilder: phoenixBuilderFromEnv(process.env) ?? null },
       txGuard: turnkey ? { mode: turnkey.guard.mode, ...turnkey.guardStats } : "off (no real wallets)",
       leverage: { real: !!livePerps, maxLeverage: maxLeverageFromEnv(process.env), venue: "Jupiter Perps (SOL, BTC, ETH)", stocks: stockPerps ? { venue: "Phoenix", mode: stockModeFromEnv(process.env), lastError: stockPerps.lastError ?? null } : "off" },
-      cardDeposits: onrampFromEnv(process.env)?.status() ?? "off (set ONRAMPER_API_KEY and ONRAMPER_PRIVATE_KEY)",
+      cardDeposits: (() => { const r = onrampsFromEnv(process.env).map((x) => x.status()); return r.length ? r : "off (set CDP_API_KEY_ID + CDP_API_KEY_SECRET for Coinbase, or MOONPAY_API_KEY + MOONPAY_SECRET_KEY)"; })(),
       realLaunches: { configured: !!launcher, pinata: pinataStatus, jito: process.env.JITO_BUNDLE_URL ? "custom" : "default block engine" },
       telegram: telegram ? telegram.status() : "off (set TELEGRAM_BOT_TOKEN and TELEGRAM_BOT_USERNAME)",
       spreadAlerts: spreadAlerts?.lastRun ?? null,
