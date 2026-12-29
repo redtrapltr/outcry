@@ -245,6 +245,8 @@ export function jupiterPerpsApi(apiKey?: string, base = "https://perps-api.jup.a
   };
 }
 
+export interface OpenReq { asset: PerpAsset; side: PerpSide; collateralUsd: number; leverage: number; tp?: number; sl?: number }
+
 export interface RealPerp {
   positionPubkey: string;
   asset: PerpAsset;
@@ -341,8 +343,12 @@ export class LivePerps {
 
   async positions(userId: string): Promise<RealPerp[]> {
     const w = this.d.wallets.get(userId);
-    if (!w) return [];
-    const r = await this.d.api.positions(w.address);
+    return w ? this.positionsAt(w.address) : [];
+  }
+
+  /** Open positions of one address (the main wallet or an agent's account). */
+  async positionsAt(address: string): Promise<RealPerp[]> {
+    const r = await this.d.api.positions(address);
     return (r.dataList ?? []).flatMap((p) => {
       const asset = perpAsset(p.asset);
       if (!asset) return [];
@@ -384,16 +390,23 @@ export class LivePerps {
     return rest;
   }
 
-  async quoteOpen(userId: string, hasPasskey: boolean, req: { asset: PerpAsset; side: PerpSide; collateralUsd: number; leverage: number; tp?: number; sl?: number }) {
+  async quoteOpen(userId: string, hasPasskey: boolean, req: OpenReq) {
     const w = this.wallet(userId, hasPasskey);
-    const price = this.d.price(req.asset);
-    if (!(price && price > 0)) throw new Error(`No live ${req.asset} price right now, try again in a moment`);
-    checkOrder(req, this.d.maxLeverage, price);
     // Pay with USDC when there's enough, otherwise SOL (keeping some for network fees).
     const pf = await this.d.pilot.portfolio(userId);
     const usdc = Number(pf?.tokens.find((t) => t.symbol === "USDC")?.amount ?? 0);
     const solPrice = pf && pf.sol > 0 ? pf.solUsd / pf.sol : (this.d.price("SOL") ?? 0);
-    const solSpare = pf ? Math.max(0, pf.sol - 0.01) * solPrice : 0;
+    const t = this.store(await this.prepareOpen(userId, w.address, req, { usdc, sol: pf?.sol ?? 0, solPrice }), w);
+    return LivePerps.view(t);
+  }
+
+  /** Build an open from `address` (the main wallet or an agent's account) and check it matches the order. */
+  private async prepareOpen(userId: string, address: string, req: OpenReq, bal: { usdc: number; sol: number; solPrice: number }): Promise<Omit<PerpTicket, "id" | "expiresAt">> {
+    const price = this.d.price(req.asset);
+    if (!(price && price > 0)) throw new Error(`No live ${req.asset} price right now, try again in a moment`);
+    checkOrder(req, this.d.maxLeverage, price);
+    const { usdc, solPrice } = bal;
+    const solSpare = Math.max(0, bal.sol - 0.01) * solPrice;
     let payAsset: "USDC" | "SOL", payAmount: number, raw: string;
     const ourFee = this.d.fee ? req.collateralUsd * req.leverage * (this.d.fee.bps / 10_000) : 0;
     const need = req.collateralUsd * (1 + req.leverage * OPEN_FEE) + ourFee;
@@ -409,7 +422,7 @@ export class LivePerps {
       ...(req.tp !== undefined ? [{ receiveToken: "USDC", triggerPrice: String(Math.round(req.tp * 1e6)), requestType: "tp" }] : []),
       ...(req.sl !== undefined ? [{ receiveToken: "USDC", triggerPrice: String(Math.round(req.sl * 1e6)), requestType: "sl" }] : []),
     ];
-    const r = await this.d.api.increase({ asset: req.asset, inputToken: payAsset, inputTokenAmount: raw, side: req.side, maxSlippageBps: "200", leverage: String(req.leverage), walletAddress: w.address, ...(tpsl.length ? { tpsl } : {}) });
+    const r = await this.d.api.increase({ asset: req.asset, inputToken: payAsset, inputTokenAmount: raw, side: req.side, maxSlippageBps: "200", leverage: String(req.leverage), walletAddress: address, ...(tpsl.length ? { tpsl } : {}) });
     const q = r.quote ?? {};
     const sizeUsd = micro(q.sizeUsdDelta);
     const expected = req.collateralUsd * req.leverage;
@@ -419,17 +432,48 @@ export class LivePerps {
     let tx = r.serializedTxBase64, outcryFeeUsd: number | undefined;
     if (this.d.fee && ourFee >= 0.01) {
       const amountRaw = payAsset === "USDC" ? BigInt(Math.round(ourFee * 1e6)) : BigInt(Math.round((ourFee / solPrice) * 1e9));
-      const withFee = await appendFee(tx, { payer: w.address, treasury: this.d.fee.treasury, asset: payAsset, amountRaw, resolveAlt: this.d.fee.resolveAlt }).catch(() => null);
+      const withFee = await appendFee(tx, { payer: address, treasury: this.d.fee.treasury, asset: payAsset, amountRaw, resolveAlt: this.d.fee.resolveAlt }).catch(() => null);
       if (withFee) { tx = withFee; outcryFeeUsd = Math.round(ourFee * 100) / 100; }
       else this.d.audit.append(`user:${userId}`, "live.perp_fee_skipped", { asset: req.asset, feeUsd: ourFee });
     }
-    const t = this.store({
+    return {
       userId, kind: "open", asset: req.asset, side: req.side, leverage: Number(q.leverage) || req.leverage, sizeUsd, collateralUsd: req.collateralUsd,
       payAsset, payAmount, entryPriceUsd: micro(q.averagePriceUsd) || price, liquidationPriceUsd: micro(q.liquidationPriceUsd),
       feeUsd: micro(q.openFeeUsd) + micro(q.priceImpactFeeUsd) + (outcryFeeUsd ?? 0), ...(outcryFeeUsd ? { outcryFeeUsd } : {}), ...(req.tp !== undefined ? { tp: req.tp } : {}), ...(req.sl !== undefined ? { sl: req.sl } : {}),
       positionPubkey: r.positionPubkey, tx,
-    }, w);
-    return LivePerps.view(t);
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // Real-money leverage agents: they trade from their own account, signed by Outcry within the
+  // caps the server sets (the user approved the agent going live with real money).
+  // -------------------------------------------------------------------------
+
+  private agentAccount(userId: string, address: string) {
+    const w = this.d.wallets.get(userId);
+    if (!w || !w.agentAccounts?.some((x) => x.address === address)) throw new Error("Not one of this user's agent accounts");
+    return w;
+  }
+
+  async agentOpen(userId: string, address: string, req: OpenReq, bal: { usdc: number; sol: number }) {
+    this.agentAccount(userId, address);
+    const solPrice = this.d.price("SOL") ?? 0;
+    const t = await this.prepareOpen(userId, address, req, { ...bal, solPrice });
+    const trade = await this.broadcast(userId, { ...t, id: newId("pk"), expiresAt: Date.now() + 60_000 }, address, "agent");
+    return { trade, sizeUsd: t.sizeUsd, liquidationPriceUsd: t.liquidationPriceUsd ?? 0, entryPriceUsd: t.entryPriceUsd ?? 0, positionPubkey: t.positionPubkey, outcryFeeUsd: t.outcryFeeUsd };
+  }
+
+  async agentClose(userId: string, address: string, positionPubkey: string) {
+    this.agentAccount(userId, address);
+    const p = (await this.positionsAt(address)).find((x) => x.positionPubkey === positionPubkey);
+    if (!p) throw new Error("That position is already closed");
+    const r = await this.d.api.decrease({ positionPubkey, receiveToken: "USDC", maxSlippageBps: "200", entirePosition: true });
+    if (!r.serializedTxBase64) throw new Error("Jupiter didn't return a close transaction");
+    const q = r.quote ?? {};
+    return this.broadcast(userId, {
+      id: newId("pk"), expiresAt: Date.now() + 60_000, userId, kind: "close", asset: p.asset, side: p.side, leverage: p.leverage, sizeUsd: p.sizeUsd, collateralUsd: p.collateralUsd,
+      pct: 100, pnlUsd: micro(q.pnlAfterFeesUsd), receiveUsd: micro(q.transferAmountUsd), feeUsd: micro(q.totalFeeUsd), entryPriceUsd: p.entryPriceUsd, positionPubkey, tx: r.serializedTxBase64,
+    }, address, "agent");
   }
 
   async quoteClose(userId: string, hasPasskey: boolean, req: { positionPubkey?: string; asset?: PerpAsset; side?: PerpSide; pct?: number }) {
@@ -468,11 +512,20 @@ export class LivePerps {
     if (this.busy.has(userId)) throw new Error("Another order is still being sent");
     t.used = true;
     this.busy.add(userId);
+    try {
+      return await this.broadcast(userId, t, undefined, approval, stamp);
+    } finally {
+      this.busy.delete(userId);
+    }
+  }
+
+  /** Sign (server key, or the wallet passkey's stamp), send, record and notify. */
+  private async broadcast(userId: string, t: PerpTicket, signWith: string | undefined, approval: string, stamp?: string): Promise<PerpTrade> {
     const trade: PerpTrade = { id: newId("pt"), at: nowIso(), kind: t.kind, asset: t.asset, side: t.side, sizeUsd: t.sizeUsd, collateralUsd: t.collateralUsd, leverage: t.leverage, ...(t.pnlUsd !== undefined ? { pnlUsd: t.pnlUsd } : {}), status: "failed" };
     try {
       const fee = t.outcryFeeUsd && this.d.fee ? [this.d.fee.treasury, treasuryUsdcAccount(this.d.fee.treasury)] : undefined;
-      const check = { purpose: "perps", ...(fee ? { allowTo: fee } : {}) };
-      const signed = t.turnkey ? await this.d.wallets.submitStampedSign(userId, t.turnkey.body, stamp!, check) : await this.d.wallets.signSolana(userId, t.tx, undefined, check);
+      const check = { purpose: signWith ? "agent perps" : "perps", ...(fee ? { allowTo: fee } : {}) };
+      const signed = t.turnkey ? await this.d.wallets.submitStampedSign(userId, t.turnkey.body, stamp!, check) : await this.d.wallets.signSolana(userId, t.tx, signWith, check);
       const action = t.kind === "open" ? "increase-position" : "decrease-position";
       // A signed transaction can only land once, so re-sending the same one through our RPC is safe.
       const r = await this.d.api.execute({ action, serializedTxBase64: signed }).catch(async (e) => {
@@ -484,15 +537,15 @@ export class LivePerps {
       if (!r.txid) trade.error = "Jupiter didn't return a transaction id";
     } catch (e) {
       trade.error = (e as Error).message.slice(0, 300);
-    } finally {
-      this.busy.delete(userId);
     }
-    const list = [...(this.d.trades.get(userId) ?? []), trade].slice(-300);
-    this.d.trades.set(userId, list);
-    if (trade.status === "sent" && t.kind === "open") this.d.onVolume?.(userId, t.collateralUsd);
-    const what = `${t.kind === "open" ? "OPENED" : "CLOSED"} ${t.asset} ${t.side.toUpperCase()} ${t.leverage.toFixed(1)}x · $${t.sizeUsd.toFixed(2)}`;
-    this.d.notify?.(userId, trade.status === "sent" ? `✅ ${what}${trade.signature ? `\nhttps://solscan.io/tx/${trade.signature}` : ""}` : `⚠️ ${what} failed: ${trade.error ?? "unknown"}`);
-    this.d.audit.append(`user:${userId}`, trade.status === "sent" ? "live.perp_sent" : "live.perp_failed", { ticket: t.id, kind: t.kind, ...(t.outcryFeeUsd ? { outcryFeeUsd: t.outcryFeeUsd } : {}), asset: t.asset, side: t.side, sizeUsd: t.sizeUsd, leverage: t.leverage, signature: trade.signature, error: trade.error, approval: t.turnkey ? "turnkey-passkey" : approval });
+    if (!signWith) {
+      const list = [...(this.d.trades.get(userId) ?? []), trade].slice(-300);
+      this.d.trades.set(userId, list);
+      if (trade.status === "sent" && t.kind === "open") this.d.onVolume?.(userId, t.collateralUsd);
+      const what = `${t.kind === "open" ? "OPENED" : "CLOSED"} ${t.asset} ${t.side.toUpperCase()} ${t.leverage.toFixed(1)}x · $${t.sizeUsd.toFixed(2)}`;
+      this.d.notify?.(userId, trade.status === "sent" ? `✅ ${what}${trade.signature ? `\nhttps://solscan.io/tx/${trade.signature}` : ""}` : `⚠️ ${what} failed: ${trade.error ?? "unknown"}`);
+    }
+    this.d.audit.append(`user:${userId}`, trade.status === "sent" ? "live.perp_sent" : "live.perp_failed", { ticket: t.id, kind: t.kind, ...(t.outcryFeeUsd ? { outcryFeeUsd: t.outcryFeeUsd } : {}), ...(signWith ? { agentAccount: signWith } : {}), asset: t.asset, side: t.side, sizeUsd: t.sizeUsd, leverage: t.leverage, signature: trade.signature, error: trade.error, approval: t.turnkey ? "turnkey-passkey" : approval });
     return trade;
   }
 }

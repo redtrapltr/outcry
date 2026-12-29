@@ -73,3 +73,11 @@ export async function appendFee(base64Tx: string, p: { payer: string; treasury: 
 
 export const treasuryUsdcAccount = (treasury: string) => getAssociatedTokenAddressSync(new PublicKey(USDC_MINT), new PublicKey(treasury), true).toBase58();
 export const WSOL = NATIVE_MINT.toBase58();
+
+/** Real-money leverage agents. Off by default; when on, leverage and position size are capped. */
+export function agentLeverageFromEnv(env: Record<string, string | undefined>) {
+  const on = /^(on|1|true|yes)$/i.test(env.OUTCRY_AGENT_LEVERAGE?.trim() ?? "");
+  const lev = Number(env.OUTCRY_AGENT_MAX_LEVERAGE ?? 5);
+  const pos = Number(env.OUTCRY_AGENT_MAX_POSITION_USD ?? 100);
+  return { on, maxLeverage: Number.isFinite(lev) && lev >= 1.1 ? Math.min(lev, 100) : 5, maxPositionUsd: Number.isFinite(pos) && pos > 0 ? pos : 100 };
+}

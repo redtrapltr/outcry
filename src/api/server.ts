@@ -8,7 +8,7 @@
  * passkey (auth.ts); once secured, every ticket needs a passkey assertion.
  * State is saved to Postgres (DATABASE_URL) or a file (OUTCRY_STATE_FILE).
  */
-import { perpsFeeFromEnv, phoenixBuilderFromEnv } from "../live/fees.js";
+import { USDC_MINT, agentLeverageFromEnv, perpsFeeFromEnv, phoenixBuilderFromEnv } from "../live/fees.js";
 import { guardModeFromEnv } from "../wallet/txguard.js";
 import { configureJupiter, jupGet, jupiterStatus } from "../data/jupiter-http.js";
 import { RealHistory } from "../data/history.js";
@@ -303,6 +303,19 @@ export async function buildServer(opts: ServerOptions = {}) {
       })
     : undefined;
   if (livePerps) orch.tools.perps = { live: livePerps, secured: (uid) => auth.hasPasskey(uid) };
+  // Real-money leverage agents: off until OUTCRY_AGENT_LEVERAGE=on, then capped.
+  if (livePerps && livePilot) {
+    const cfg = agentLeverageFromEnv(process.env);
+    app.agents.realPerps = {
+      enabled: () => agentLeverageFromEnv(process.env).on,
+      maxLeverage: cfg.maxLeverage,
+      maxPositionUsd: cfg.maxPositionUsd,
+      usdc: async (a) => Number((await perpsRpc.tokens(a.real!.address)).find((t) => t.mint === USDC_MINT)?.amount ?? 0),
+      positions: (a) => livePerps.positionsAt(a.real!.address),
+      open: (a, req, bal) => livePerps.agentOpen(a.userId, a.real!.address, req, bal),
+      close: (a, pk) => livePerps.agentClose(a.userId, a.real!.address, pk),
+    };
+  }
   // Leverage on stocks with real money: Phoenix perpetuals, from the same wallet.
   const adminHandles = () => (process.env.OUTCRY_ADMINS?.trim() || "redtrap").split(/[\s,]+/).map((h) => h.replace(/^@/, "").toLowerCase()).filter(Boolean);
   const stockRpc = new SolanaRpc(rpcUrl ?? "https://api.mainnet-beta.solana.com");
@@ -370,6 +383,7 @@ export async function buildServer(opts: ServerOptions = {}) {
       privateMarkets: privateMarkets.status(),
       earlyRounds: earlyRounds.status(),
       jupiter: jupiterStatus(),
+      agentLeverage: agentLeverageFromEnv(process.env),
       fees: { perpsBps: perpsFeeFromEnv(process.env)?.bps ?? 0, phoenixBuilder: phoenixBuilderFromEnv(process.env) ?? null },
       txGuard: turnkey ? { mode: turnkey.guard.mode, ...turnkey.guardStats } : "off (no real wallets)",
       leverage: { real: !!livePerps, maxLeverage: maxLeverageFromEnv(process.env), venue: "Jupiter Perps (SOL, BTC, ETH)", stocks: stockPerps ? { venue: "Phoenix", mode: stockModeFromEnv(process.env), lastError: stockPerps.lastError ?? null } : "off" },

@@ -876,11 +876,19 @@ export function createHandlers(app: Outcry, orch: Orchestrator, router: ModelRou
   // Real-money agents: own on-chain account, funded by a (passkey-signed) transfer from the real wallet.
   const envMax = typeof process !== "undefined" ? process.env.OUTCRY_LIVE_AGENT_MAX_USD : undefined;
   const maxAgentUsd = envMax ? Number(envMax) : Infinity;
+  // Leverage agents with real money: only when switched on, on SOL / BTC / ETH, within the caps.
+  const realLeverageOk = (a: { spec: { name: string; leverage?: { x: number }; program?: { asset: string } } }) => {
+    if (!a.spec.leverage) return;
+    const rp = app.agents.realPerps;
+    if (!rp?.enabled()) throw new HttpError(400, "Leverage agents trade paper money for now. Real money comes once real leverage trading is confirmed working.");
+    if (!perpAsset(a.spec.program?.asset ?? "")) throw new HttpError(400, "Real-money leverage agents trade SOL, BTC or ETH for now");
+    if (a.spec.leverage.x > rp.maxLeverage) throw new HttpError(400, `${a.spec.name} uses ${a.spec.leverage.x}x. Real-money agents are capped at ${rp.maxLeverage}x for now: lower its leverage first.`);
+  };
   route("POST", "/api/agents/:id/real/prepare", async ({ uid, params, body }) => {
     const b = z.object({ budgetUsd: z.number().min(5) }).parse(body);
     const a = own(app.agents.get(params.id!), uid, "Agent");
     if (app.marketplace.isCopy(a.id)) throw new HttpError(400, "Real money for copied agents comes later");
-    if (a.spec.leverage) throw new HttpError(400, "Leverage agents trade paper money for now. Real money comes once real leverage trading is confirmed working.");
+    realLeverageOk(a);
     if (a.real) throw new HttpError(400, `${a.spec.name} already trades real money`);
     if (b.budgetUsd > maxAgentUsd) throw new HttpError(400, `Limit: $${maxAgentUsd} per agent`);
     const plan = app.growth.planOf(uid);
@@ -894,6 +902,7 @@ export function createHandlers(app: Outcry, orch: Orchestrator, router: ModelRou
   });
   route("POST", "/api/agents/:id/real/start", async ({ uid, params }) => {
     const a = own(app.agents.get(params.id!), uid, "Agent");
+    realLeverageOk(a);
     const p = live();
     const address = await p.agentAddress(uid, secured(uid), a.id);
     const sol = await p.agentSolBalance(address);

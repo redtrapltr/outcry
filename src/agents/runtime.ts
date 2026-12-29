@@ -9,7 +9,7 @@
  * policy engine against running totals, and in the sub-wallet's signer
  * policy, which only ever holds the daily cap.
  */
-import { MIN_COLLATERAL_USD, OPEN_FEE, PaperPerps, STOCK_MAX_LEVERAGE, maxLeverageFromEnv, perpAsset, type PaperPerp, type PaperPerpClose } from "../live/perps.js";
+import { MIN_COLLATERAL_USD, OPEN_FEE, PaperPerps, STOCK_MAX_LEVERAGE, maxLeverageFromEnv, perpAsset, type OpenReq, type PaperPerp, type PaperPerpClose, type PerpAsset, type PerpTrade, type RealPerp } from "../live/perps.js";
 import { AuditLog, EventBus, dayKey, newId, nowIso } from "../core/infra.js";
 import { AgentSpec, type Agent, type AgentMode, type OrderTicket, type StrategyProgram } from "../core/types.js";
 import type { UserStore } from "../core/users.js";
@@ -132,7 +132,8 @@ export class AgentRuntime {
       const valueUsd = p.qty * price;
       const costUsd = p.qty * p.entryPrice;
       return { symbol: p.symbol, valueUsd, costUsd, pnlUsd: valueUsd - costUsd, pnlPct: costUsd > 0 ? ((valueUsd - costUsd) / costUsd) * 100 : 0, openedAt: p.openedAt };
-    }).concat(this.perps.view(agentId).map((p) => ({ symbol: `${p.asset} ${p.side} ${p.leverage}x`, valueUsd: p.valueUsd, costUsd: p.collateralUsd, pnlUsd: p.pnlUsd, pnlPct: p.pnlPct, openedAt: p.openedAt, liquidationPriceUsd: p.liquidationPriceUsd })));
+    }).concat(this.perps.view(agentId).map((p) => ({ symbol: `${p.asset} ${p.side} ${p.leverage}x`, valueUsd: p.valueUsd, costUsd: p.collateralUsd, pnlUsd: p.pnlUsd, pnlPct: p.pnlPct, openedAt: p.openedAt, liquidationPriceUsd: p.liquidationPriceUsd })))
+      .concat((this.realPerpCache.get(agentId)?.list ?? []).map((p) => ({ symbol: `${p.asset} ${p.side} ${p.leverage.toFixed(1)}x`, valueUsd: p.collateralUsd + p.pnlUsd, costUsd: p.collateralUsd, pnlUsd: p.pnlUsd, pnlPct: p.pnlPct, openedAt: this.realPerpOpened.get(p.positionPubkey) ?? "", liquidationPriceUsd: p.liquidationPriceUsd })));
     return {
       startUsd: start,
       equityUsd: equity,
@@ -421,6 +422,7 @@ export class AgentRuntime {
         }
       }
       for (const p of this.perps.view(agentId)) this.perps.closePosition(agentId, p.id, 100, "closed");
+      if (a.real && this.realPerps) void this.closeAllRealPerps(a, "agent killed");
       a.balances = {};
       this.positions.delete(agentId);
       a.stats.openPositions = 0;
@@ -461,6 +463,11 @@ export class AgentRuntime {
     // Liquidations, take profits and stops of leverage agents happen whatever their state.
     try { this.perps.tick(now); } catch (e) { console.error("[outcry] agent perps", (e as Error).message); }
     for (const a of this.agents.values()) {
+      // A paused real-money leverage agent still watches its open positions (stops, time exits).
+      if (a.state === "paused" && a.real && this.realPerps && this.realPerpCache.get(a.id)?.list.length) {
+        await this.manageRealLeverageExits(a).catch((e) => this.activity(a, `Error: ${(e as Error).message}`));
+        continue;
+      }
       if (a.state !== "live" && a.state !== "paper") continue;
       // Agents created before "budget = wallet": widen their old daily signer cap to the runaway guard once.
       if (!this.migrated.has(a.id) && a.subWalletId) {
@@ -507,17 +514,21 @@ export class AgentRuntime {
     const p = a.spec.program!, lev = a.spec.leverage!;
     if (this.perps.view(a.id).length > 0) return;
     if (a.real) {
-      if (this.limitNotified.get(a.id) !== "lev-real") {
-        this.limitNotified.set(a.id, "lev-real");
-        this.activity(a, `${a.spec.name} trades leverage with paper money only for now; it waits`);
-      }
-      return;
+      const rp = this.realPerps;
+      const once = (key: string, text: string) => { if (this.limitNotified.get(a.id) !== key) { this.limitNotified.set(a.id, key); this.activity(a, text); } };
+      if (!rp?.enabled()) return once("lev-real", `${a.spec.name} trades leverage with paper money only for now; it waits`);
+      if (!perpAsset(p.asset)) return once("lev-real-asset", `${a.spec.name}: real-money leverage agents trade SOL, BTC or ETH for now; it waits`);
+      if (lev.x > rp.maxLeverage) return once("lev-real-cap", `${a.spec.name} is set to ${lev.x}x, but real-money agents are capped at ${rp.maxLeverage}x for now. Lower its leverage to let it trade.`);
+      if ((this.realPerpPending.get(a.id) ?? 0) > now) return;
+      const open = await this.realPerpList(a);
+      if (!open || open.length) return; // can't see its positions right now, or already in one
     }
     const candles = this.d.market.candles(p.asset, p.timeframe, 400, now);
     const closed = candles.slice(0, -1);
     const c = compile(p, closed);
     const i = closed.length - 1;
     if (i < c.warmup || !c.entry(i)) return;
+    if (a.real) return this.openRealLeverage(a, perpAsset(p.asset)!, lev, now);
     const cash = a.balances.USDC ?? 0;
     const collateral = Math.min(a.spec.sizeUsd, cash / (1 + lev.x * OPEN_FEE));
     if (collateral < MIN_COLLATERAL_USD) {
@@ -541,6 +552,7 @@ export class AgentRuntime {
   }
 
   private async manageLeverageExits(a: Agent) {
+    if (a.real && this.realPerps) return this.manageRealLeverageExits(a);
     const s = a.spec.exit;
     for (const p of this.perps.view(a.id)) {
       const move = (p.markPriceUsd / p.entryPriceUsd - 1) * 100 * (p.side === "long" ? 1 : -1);
@@ -560,6 +572,133 @@ export class AgentRuntime {
         this.perps.closePosition(a.id, p.id, 100, reason);
       }
     }
+  }
+
+  /**
+   * Real-money leverage (set by the server). Agents open Jupiter Perps positions from their own
+   * account. Off unless OUTCRY_AGENT_LEVERAGE=on; leverage and position size are capped.
+   */
+  realPerps?: {
+    enabled(): boolean;
+    maxLeverage: number;
+    maxPositionUsd: number;
+    usdc(a: Agent): Promise<number>;
+    positions(a: Agent): Promise<RealPerp[]>;
+    open(a: Agent, req: OpenReq, bal: { usdc: number; sol: number }): Promise<{ trade: PerpTrade; sizeUsd: number; liquidationPriceUsd: number; positionPubkey: string }>;
+    close(a: Agent, positionPubkey: string): Promise<PerpTrade>;
+  };
+  private realPerpCache = new Map<string, { at: number; list: RealPerp[] }>();
+  /** agentId -> time before which it mustn't open again (an open is waiting for Jupiter's keeper). */
+  private realPerpPending = new Map<string, number>();
+  private realPerpClosing = new Map<string, number>();
+  private realPerpOpened = new Map<string, string>();
+
+  /** The agent's open real positions (cached 15 s); undefined if Jupiter can't be reached. */
+  private async realPerpList(a: Agent, fresh = false): Promise<RealPerp[] | undefined> {
+    const hit = this.realPerpCache.get(a.id);
+    if (!fresh && hit && Date.now() - hit.at < 15_000) return hit.list;
+    try {
+      const list = await this.realPerps!.positions(a);
+      // Positions that vanished were closed on-chain: take profit, stop loss or liquidation.
+      for (const gone of (hit?.list ?? []).filter((p) => !list.some((q) => q.positionPubkey === p.positionPubkey))) {
+        if (this.realPerpClosing.has(gone.positionPubkey)) { this.realPerpClosing.delete(gone.positionPubkey); continue; }
+        const why = gone.tp && (gone.side === "long" ? gone.markPriceUsd >= gone.tp : gone.markPriceUsd <= gone.tp) ? "take profit" : gone.sl && (gone.side === "long" ? gone.markPriceUsd <= gone.sl : gone.markPriceUsd >= gone.sl) ? "stop loss" : "closed on-chain (take profit, stop or liquidation)";
+        this.pushTrade(a.id, { t: Date.now(), side: "sell", symbol: `${gone.asset} ${gone.side} ${gone.leverage.toFixed(1)}x`, usd: gone.sizeUsd, pnlUsd: gone.pnlUsd });
+        this.activity(a, `REAL · ${gone.asset} ${gone.side.toUpperCase()} ${gone.leverage.toFixed(1)}x ${why}, last P&L ${gone.pnlUsd >= 0 ? "+" : ""}${fmtUsd(gone.pnlUsd)}`);
+        this.realRefreshed.delete(a.id);
+      }
+      this.realPerpCache.set(a.id, { at: Date.now(), list });
+      a.stats.openPositions = list.length + this.positionsOf(a.id).length;
+      return list;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async openRealLeverage(a: Agent, asset: PerpAsset, lev: { x: number; side: "long" | "short" }, now: number) {
+    const rp = this.realPerps!;
+    const usdc = await rp.usdc(a).catch(() => a.balances.USDC ?? 0);
+    a.balances.USDC = usdc;
+    const sol = a.balances.SOL ?? 0;
+    const solPx = this.d.market.priceUsd("SOL");
+    // Keep 0.03 SOL in the account for network fees and the position's account deposit.
+    const free = Math.max(usdc, Math.max(0, sol - 0.03) * solPx) * 0.97;
+    const left = Math.max(0, a.spec.limits.maxPerDayUsd - a.stats.spentTodayUsd);
+    const collateral = Math.floor(Math.min(a.spec.sizeUsd, free / (1 + lev.x * OPEN_FEE), rp.maxPositionUsd / lev.x, left) * 100) / 100;
+    if (collateral < MIN_COLLATERAL_USD) {
+      const why = left < MIN_COLLATERAL_USD ? "its daily limit is used up" : `less than $${MIN_COLLATERAL_USD} free for collateral`;
+      this.decision(a, "skip", { asset, reason: why });
+      const key = `levcash:${Math.floor(free)}:${Math.floor(left)}`;
+      if (this.limitNotified.get(a.id) !== key) { this.limitNotified.set(a.id, key); this.activity(a, `${a.spec.name} didn't open: ${why}`); }
+      return;
+    }
+    let px: number;
+    try { px = this.d.market.priceUsd(asset); } catch { return; }
+    const dir = lev.side === "long" ? 1 : -1, s = a.spec.exit;
+    // Take profit and stop live on-chain with Jupiter, so they work even if Outcry is down.
+    const round = (x: number) => Number(x.toPrecision(6));
+    const req: OpenReq = { asset, side: lev.side, collateralUsd: collateral, leverage: lev.x, tp: round(px * (1 + (dir * s.takeProfitPct) / 100)), sl: round(px * (1 - (dir * s.stopLossPct) / 100)) };
+    this.decision(a, "entry", { asset, price: px, leverage: lev.x, side: lev.side, collateralUsd: collateral, real: true });
+    this.realPerpPending.set(a.id, now + 120_000);
+    try {
+      const r = await rp.open(a, req, { usdc, sol });
+      if (r.trade.status !== "sent") throw new Error(r.trade.error ?? "not sent");
+      a.stats.spentTodayUsd += collateral;
+      this.realPerpOpened.set(r.positionPubkey, nowIso());
+      this.realPerpCache.delete(a.id);
+      this.realRefreshed.delete(a.id);
+      this.pushTrade(a.id, { t: Date.now(), side: "buy", symbol: `${asset} ${lev.side} ${lev.x}x`, usd: r.sizeUsd });
+      this.activity(a, `REAL · ${lev.side.toUpperCase()} ${asset} ${lev.x}x opened: ${fmtUsd(collateral)} in, position ${fmtUsd(r.sizeUsd)}, liquidation ≈ $${r.liquidationPriceUsd.toFixed(2)}, take profit $${req.tp}, stop $${req.sl}${r.trade.signature ? ` · https://solscan.io/tx/${r.trade.signature}` : ""}`);
+    } catch (e) {
+      this.realPerpPending.set(a.id, now + 60_000);
+      this.activity(a, `REAL · ${lev.side.toUpperCase()} ${asset} ${lev.x}x not opened: ${(e as Error).message}`);
+    }
+  }
+
+  private async manageRealLeverageExits(a: Agent) {
+    const list = await this.realPerpList(a);
+    if (!list?.length) return;
+    const s = a.spec.exit;
+    for (const p of list) {
+      if ((this.realPerpClosing.get(p.positionPubkey) ?? 0) > Date.now()) continue;
+      const move = (p.markPriceUsd / p.entryPriceUsd - 1) * 100 * (p.side === "long" ? 1 : -1);
+      const opened = this.realPerpOpened.get(p.positionPubkey);
+      let why = "";
+      // Backups for the on-chain take profit / stop, plus time and rule exits.
+      if (move <= -s.stopLossPct) why = `stop −${s.stopLossPct}% hit`;
+      else if (move >= s.takeProfitPct) why = `take profit +${s.takeProfitPct}% hit`;
+      else if (s.maxHoldMinutes && opened && Date.now() - Date.parse(opened) >= s.maxHoldMinutes * 60_000) why = `held ${s.maxHoldMinutes} min`;
+      else if (a.spec.program && a.state !== "paused") {
+        const prog = a.spec.program;
+        const candles = this.d.market.candles(prog.asset, prog.timeframe, 400).slice(0, -1);
+        const c = compile(prog, candles);
+        const i = candles.length - 1;
+        if (i >= c.warmup && c.exit(i, { entryPrice: p.entryPriceUsd, barsHeld: 1, peakPrice: p.markPriceUsd })) why = "exit rule triggered";
+      }
+      if (why) await this.closeRealPerp(a, p, why);
+    }
+  }
+
+  private async closeRealPerp(a: Agent, p: RealPerp, why: string) {
+    this.realPerpClosing.set(p.positionPubkey, Date.now() + 120_000);
+    this.decision(a, "exit", { symbol: p.asset, reason: why, leverage: p.leverage, real: true });
+    try {
+      const t = await this.realPerps!.close(a, p.positionPubkey);
+      if (t.status !== "sent") throw new Error(t.error ?? "not sent");
+      this.realPerpCache.delete(a.id);
+      this.realRefreshed.delete(a.id);
+      a.stats.realizedPnlUsd += t.pnlUsd ?? p.pnlUsd;
+      this.pushTrade(a.id, { t: Date.now(), side: "sell", symbol: `${p.asset} ${p.side} ${p.leverage.toFixed(1)}x`, usd: p.sizeUsd, pnlUsd: t.pnlUsd ?? p.pnlUsd });
+      this.activity(a, `REAL · CLOSED ${p.asset} ${p.side.toUpperCase()} ${p.leverage.toFixed(1)}x (${why}), P&L ≈ ${(t.pnlUsd ?? p.pnlUsd) >= 0 ? "+" : ""}${fmtUsd(t.pnlUsd ?? p.pnlUsd)}${t.signature ? ` · https://solscan.io/tx/${t.signature}` : ""}`);
+    } catch (e) {
+      this.realPerpClosing.set(p.positionPubkey, Date.now() + 30_000);
+      this.activity(a, `REAL · closing ${p.asset} ${p.side} failed, retrying: ${(e as Error).message}`);
+    }
+  }
+
+  private async closeAllRealPerps(a: Agent, why: string) {
+    const list = await this.realPerpList(a, true);
+    for (const p of list ?? []) await this.closeRealPerp(a, p, why);
   }
 
   /**
@@ -615,6 +754,10 @@ export class AgentRuntime {
     this.realRefreshed.set(a.id, Date.now());
     const sol = await this.realExec.solBalance(a).catch(() => undefined);
     if (sol !== undefined) a.balances.SOL = sol;
+    if (this.realPerps && (a.spec.leverage || a.balances.USDC)) {
+      const usdc = await this.realPerps.usdc(a).catch(() => undefined);
+      if (usdc !== undefined) a.balances.USDC = usdc;
+    }
   }
 
   private mintOf(symbol: string) {
@@ -891,6 +1034,7 @@ export class AgentRuntime {
 
   private equityUsd(a: Agent) {
     let v = this.perps.view(a.id).reduce((t, p) => t + p.valueUsd, 0);
+    v += (this.realPerpCache.get(a.id)?.list ?? []).reduce((t, p) => t + Math.max(0, p.collateralUsd + p.pnlUsd), 0);
     for (const [k, amt] of Object.entries(a.balances)) {
       try {
         v += amt * this.d.market.priceUsd(k);
